@@ -28,15 +28,16 @@ _DEFAULT_LOCATION = {
     "county": "شهرستان تهران",
     "city": "تهران",
 }
+_COUNTY_CITY_OVERRIDES = {
+    ("استان کهکیلویه وبویراحمد", "شهرستان گچساران"): "دوگنبدان",
+    ("استان بوشهر", "شهرستان دشتستان"): "برازجان",
+}
 
 
 def city_for_location(province: str, county: str, city: str) -> str:
-    if (
-        normalize_label(province) == "استان کهکیلویه وبویراحمد"
-        and normalize_label(county) == "شهرستان گچساران"
-    ):
-        return "دوگنبدان"
-    return city
+    return _COUNTY_CITY_OVERRIDES.get(
+        (normalize_label(province), normalize_label(county)), city
+    )
 
 
 def preprocess_candidates(

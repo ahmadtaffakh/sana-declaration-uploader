@@ -216,6 +216,23 @@ class RecipientPreprocessingTests(unittest.TestCase):
         self.assertEqual(result.city_code, "1703021515")
         self.assertNotIn("location_lookup_unresolved", result.issues)
 
+    def test_dashtestan_county_always_uses_borazjan_city(self) -> None:
+        lookup_dir = Path(__file__).resolve().parents[1] / "lookups"
+        candidate = RecipientCandidate(
+            source_path=lookup_dir / "source.docx",
+            full_name="شخص نمونه",
+            address="نشانی کامل",
+            province="استان بوشهر",
+            county="شهرستان دشتستان",
+            city="دشتستان",
+        )
+
+        result = preprocess_candidate(candidate, lookup_dir)
+
+        self.assertEqual(result.city, "برازجان")
+        self.assertEqual(result.city_code, "1803031520")
+        self.assertNotIn("location_lookup_unresolved", result.issues)
+
     def test_city_name_resolves_its_county_and_known_spelling_variants(self) -> None:
         lookup_dir = Path(__file__).resolve().parents[1] / "lookups"
         cases = (

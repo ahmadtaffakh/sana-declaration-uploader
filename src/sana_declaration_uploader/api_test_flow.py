@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Event
@@ -121,7 +121,7 @@ def run_live_setpetitiondata_batch(
         [str, Mapping[str, object]], None
     ] | None = None,
     recent_registration_codes: tuple[str, ...] = (),
-    recent_registration_months: int | None = None,
+    recent_registration_months: int | str | None = None,
     on_recent_registration_refresh: Callable[
         [Mapping[str, object]], None
     ] | None = None,
@@ -281,7 +281,7 @@ def run_live_setpetitiondata_batch(
                                 "on_recent_registration_refresh",
                                 on_recent_registration_refresh,
                             ),
-                            months=int(queued["months"]),
+                            months=queued["months"],
                         ),
                     )
                     continue
@@ -1112,23 +1112,39 @@ def _refresh_recent_registrations(
     progress: ProgressCallback | None,
     callback: Callable[[Mapping[str, object]], None] | None,
     *,
-    months: int,
+    months: int | str,
 ) -> None:
     """Read the observed paginated report and return only exact local matches."""
 
     targets = {str(code).strip() for code in tracking_codes if str(code).strip()}
-    date_field = {
-        1: "OneMonthLaterDate",
-        3: "ThreeMonthLaterDate",
-    }.get(months)
-    if date_field is None:
+    period = {
+        1: "month_1",
+        3: "month_3",
+    }.get(months, months)
+    period_config = {
+        "today": (None, "TodayDate"),
+        "yesterday": (1, None),
+        "week_1": (7, None),
+        "week_2": (14, None),
+        "week_3": (21, None),
+        "month_1": (None, "OneMonthLaterDate"),
+        "month_3": (None, "ThreeMonthLaterDate"),
+    }.get(period)
+    if period_config is None:
         raise LiveBrowserError("recent_registrations_period_invalid")
     ensure_authenticated()
     date_info = _portal_json_request(page, GET_PORTAL_DATETIME_URL)
     if not isinstance(date_info, Mapping):
         raise LiveBrowserError("recent_registrations_response_invalid")
-    from_date = str(date_info.get(date_field) or "").strip()
     to_date = str(date_info.get("TodayDate") or "").strip()
+    days, date_field = period_config
+    from_date = (
+        _portal_date_days_before(to_date, days)
+        if days is not None
+        else str(date_info.get(date_field) or "").strip()
+    )
+    if period == "yesterday":
+        to_date = from_date
     if not from_date or not to_date:
         raise LiveBrowserError("recent_registrations_response_invalid")
     from_key = _portal_date_key(from_date)
@@ -1253,12 +1269,13 @@ def _refresh_recent_registrations(
     }
     _report(
         progress,
-        f"بازخوانی {months} ماه اخیر پایان یافت؛ دریافت‌شده: "
+        f"بازخوانی بازهٔ انتخاب‌شده پایان یافت؛ دریافت‌شده: "
         f"{len(listed_codes)}، تطبیق‌یافته: {len(petitions)}، "
         f"جزئیات ناموفق: {detail_failed}.",
     )
     if callback is not None:
         callback({
+            "period": period,
             "months": months,
             "received": len(listed_codes),
             "checked": listed_row_count,
@@ -1338,6 +1355,77 @@ def _recent_registration_report(
         "theAllEdocumentReportlist": [],
         "theAllLawyerTaxReportlist": [],
     }
+
+
+def _portal_date_days_before(value: str, days_before: int) -> str:
+    match = re.fullmatch(r"(\d{4})/(\d{1,2})/(\d{1,2})", value)
+    if match is None or days_before not in (1, 7, 14, 21):
+        raise LiveBrowserError("recent_registrations_response_invalid")
+    year, month, day = map(int, match.groups())
+    if not 1 <= month <= 12 or not 1 <= day <= 31:
+        raise LiveBrowserError("recent_registrations_response_invalid")
+    try:
+        jalali_year = year + 1595
+        total_days = (
+            -355668 + 365 * jalali_year + (jalali_year // 33) * 8
+            + ((jalali_year % 33 + 3) // 4) + day
+        )
+        total_days += (
+            (month - 1) * 31 if month < 7 else (month - 7) * 30 + 186
+        )
+        gregorian_year = 400 * (total_days // 146097)
+        total_days %= 146097
+        if total_days > 36524:
+            gregorian_year += 100 * ((total_days - 1) // 36524)
+            total_days = (total_days - 1) % 36524
+            if total_days >= 365:
+                total_days += 1
+        gregorian_year += 4 * (total_days // 1461)
+        total_days %= 1461
+        if total_days > 365:
+            gregorian_year += (total_days - 1) // 365
+            total_days = (total_days - 1) % 365
+        gregorian_month = 1
+        gregorian_day = total_days + 1
+        month_days = [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        if gregorian_year % 4 == 0 and (
+            gregorian_year % 100 != 0 or gregorian_year % 400 == 0
+        ):
+            month_days[2] = 29
+        while gregorian_month <= 12 and gregorian_day > month_days[gregorian_month]:
+            gregorian_day -= month_days[gregorian_month]
+            gregorian_month += 1
+        target = datetime(
+            gregorian_year, gregorian_month, gregorian_day
+        ).date() - timedelta(days=days_before)
+    except (OverflowError, ValueError) as exc:
+        raise LiveBrowserError("recent_registrations_response_invalid") from exc
+
+    month_offsets = (0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334)
+    adjusted_year = target.year + (1 if target.month > 2 else 0)
+    total_days = (
+        355666 + 365 * target.year + (adjusted_year + 3) // 4
+        - (adjusted_year + 99) // 100 + (adjusted_year + 399) // 400
+        + target.day + month_offsets[target.month - 1]
+    )
+    result_year = -1595 + 33 * (total_days // 12053)
+    total_days %= 12053
+    result_year += 4 * (total_days // 1461)
+    total_days %= 1461
+    if total_days > 365:
+        result_year += (total_days - 1) // 365
+        total_days = (total_days - 1) % 365
+    result_month = (
+        1 + total_days // 31
+        if total_days < 186
+        else 7 + (total_days - 186) // 30
+    )
+    result_day = (
+        1 + total_days % 31
+        if total_days < 186
+        else 1 + (total_days - 186) % 30
+    )
+    return f"{result_year:04d}/{result_month:02d}/{result_day:02d}"
 
 
 def _portal_date_key(value: object) -> tuple[int, int, int] | None:

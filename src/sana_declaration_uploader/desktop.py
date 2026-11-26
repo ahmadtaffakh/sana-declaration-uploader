@@ -135,6 +135,16 @@ _DECLARATION_DEFAULTS = {
     "subject": "سایر موضوعات",
     "description": "شرح موضوع",
 }
+_RECENT_REGISTRATION_PERIODS = (
+    ("today", "امروز"),
+    ("yesterday", "دیروز"),
+    ("week_1", "یک هفته"),
+    ("week_2", "دو هفته"),
+    ("week_3", "سه هفته"),
+    ("month_1", "یک ماه"),
+    ("month_3", "سه ماه"),
+)
+_RECENT_REGISTRATION_PERIOD_LABELS = dict(_RECENT_REGISTRATION_PERIODS)
 
 
 def _saved_attachment_count(
@@ -214,10 +224,19 @@ QListWidget::item:selected {
 }
 QLineEdit, QTextEdit, QComboBox {
     background-color: #FFFFFF;
+    color: #1F2937;
     border: 1px solid #B9C8D6;
     border-radius: 5px;
     min-height: 30px;
     padding: 3px 7px;
+    selection-background-color: #B9D7EE;
+    selection-color: #102F49;
+}
+QComboBox QAbstractItemView {
+    background-color: #FFFFFF;
+    color: #1F2937;
+    selection-background-color: #B9D7EE;
+    selection-color: #102F49;
 }
 QLineEdit:focus, QTextEdit:focus, QComboBox:focus {
     border: 2px solid #2B78B5;
@@ -322,13 +341,15 @@ QPushButton#OutlineDangerButton {
     font-weight: 600;
 }
 QPushButton#OutlineDangerButton:hover { background-color: #FDEBEC; }
-QPushButton#SessionButton {
+QPushButton#SessionButton, QPushButton#HomeButton {
     background-color: #0F766E;
     border-color: #0F766E;
     color: #FFFFFF;
     font-weight: 700;
 }
-QPushButton#SessionButton:hover { background-color: #0B615A; }
+QPushButton#SessionButton:hover, QPushButton#HomeButton:hover {
+    background-color: #0B615A;
+}
 QPushButton#ExitButton {
     background-color: #B42318;
     border-color: #B42318;
@@ -1055,8 +1076,8 @@ class RegistrationHistoryWidget(QWidget):
             "بررسی خواندنی اظهارنامه انتخاب‌شده از ثنا"
         )
         self.recent_period_combo = QComboBox()
-        self.recent_period_combo.addItem("یک ماه اخیر", 1)
-        self.recent_period_combo.addItem("سه ماه اخیر", 3)
+        for period, label in _RECENT_REGISTRATION_PERIODS:
+            self.recent_period_combo.addItem(label, period)
         self.recent_period_combo.setToolTip(
             "بازه‌ای را انتخاب کنید که فهرست ثبت‌های ثنا از آن خوانده شود."
         )
@@ -1068,7 +1089,7 @@ class RegistrationHistoryWidget(QWidget):
             "هیچ ثبت یا ارسالی انجام نمی‌شود."
         )
         self.recent_refresh_button.setAccessibleName(
-            "بازخوانی خواندنی ثبت‌های یک ماه اخیر از ثنا"
+            "بازخوانی خواندنی ثبت‌های ثنا در بازهٔ انتخاب‌شده"
         )
         self.message = QLabel()
         self.message.setObjectName("Guidance")
@@ -1177,7 +1198,7 @@ class RegistrationHistoryWidget(QWidget):
     def _refresh_recent(self) -> None:
         if self.recent_refresh_callback is not None:
             self.recent_refresh_callback(
-                int(self.recent_period_combo.currentData())
+                str(self.recent_period_combo.currentData())
             )
 
 
@@ -2360,6 +2381,7 @@ class DeclarationContentPage(QWizardPage):
 
     def validatePage(self) -> bool:
         payloads = self.payloads()
+        rows_without_attachments = []
         for key in range(len(self._candidates)):
             payload = payloads.get(key, {})
             label = f"ردیف {key + 1}"
@@ -2384,6 +2406,23 @@ class DeclarationContentPage(QWizardPage):
                     f"نوع، عنوان، شماره و تاریخ پیوست‌های {label} را کامل کنید.",
                 )
                 return False
+            if not payload.get("attachments"):
+                rows_without_attachments.append(key + 1)
+        if rows_without_attachments:
+            if len(rows_without_attachments) == len(self._candidates):
+                message = (
+                    "هیچ فایل پیوستی اضافه نشده است. همهٔ ردیف‌ها بدون پیوست "
+                    "به مرحلهٔ بعد می‌روند و مراحل پیوست، آمادگی و امضا برای "
+                    "آن‌ها اجرا نمی‌شود."
+                )
+            else:
+                rows = "، ".join(map(str, rows_without_attachments))
+                message = (
+                    f"برای ردیف‌های {rows} فایل پیوستی اضافه نشده است. این "
+                    "ردیف‌ها بدون پیوست به مرحلهٔ بعد می‌روند و مراحل پیوست، "
+                    "آمادگی و امضا برای آن‌ها اجرا نمی‌شود."
+                )
+            QMessageBox.information(self, "پیوستی اضافه نشده است", message)
         self._save_declaration_defaults()
         self._save_attachment_defaults()
         return True
@@ -3143,24 +3182,53 @@ class RecipientWizard(QWizard):
         self.recent_registrations_refreshed.connect(
             self._recent_registration_refresh_received
         )
+        self.setOption(QWizard.WizardOption.HaveCustomButton1, True)
         self.setButtonLayout([
             QWizard.WizardButton.BackButton,
             QWizard.WizardButton.NextButton,
-            QWizard.WizardButton.CancelButton,
+            QWizard.WizardButton.CustomButton1,
             QWizard.WizardButton.Stretch,
+            QWizard.WizardButton.CancelButton,
         ])
         self.setButtonText(QWizard.WizardButton.BackButton, "قبلی")
         self.setButtonText(QWizard.WizardButton.NextButton, "بعدی")
         self.setButtonText(QWizard.WizardButton.CancelButton, "انصراف")
-        self.button(QWizard.WizardButton.BackButton).setIcon(
+        self.setButtonText(
+            QWizard.WizardButton.CustomButton1, "بازگشت به صفحهٔ اول"
+        )
+        back_button = self.button(QWizard.WizardButton.BackButton)
+        next_button = self.button(QWizard.WizardButton.NextButton)
+        cancel_button = self.button(QWizard.WizardButton.CancelButton)
+        home_button = self.button(QWizard.WizardButton.CustomButton1)
+        back_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowForward)
         )
-        self.button(QWizard.WizardButton.NextButton).setIcon(
+        next_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack)
         )
-        self.button(QWizard.WizardButton.NextButton).setObjectName("PrimaryButton")
+        cancel_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCancelButton)
+        )
+        home_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_DirHomeIcon)
+        )
+        for button in (back_button, next_button, cancel_button, home_button):
+            button.setIconSize(QSize(18, 18))
+        back_button.setObjectName("SecondaryButton")
+        next_button.setObjectName("PrimaryButton")
+        cancel_button.setObjectName("OutlineDangerButton")
+        home_button.setObjectName("HomeButton")
+        home_button.setToolTip(
+            "بدون بستن برنامه یا پاک‌کردن اطلاعات، به مرحلهٔ اول برمی‌گردد."
+        )
+        home_button.setAccessibleName("بازگشت به مرحلهٔ اول")
+        home_button.clicked.connect(self._return_to_first_page)
         finish_button = self.button(QWizard.WizardButton.FinishButton)
         finish_button.setVisible(False)
+
+    def _return_to_first_page(self) -> None:
+        self.setStartId(self.files_page_id)
+        self.restart()
 
     def _with_navigation_feedback(
         self, action: Callable[[], object]
@@ -3388,6 +3456,7 @@ class RecipientWizard(QWizard):
         for role in (
             QWizard.WizardButton.BackButton,
             QWizard.WizardButton.NextButton,
+            QWizard.WizardButton.CustomButton1,
             QWizard.WizardButton.FinishButton,
             QWizard.WizardButton.CancelButton,
         ):
@@ -3416,6 +3485,7 @@ class RecipientWizard(QWizard):
     ) -> None:
         self.button(QWizard.WizardButton.BackButton).setEnabled(True)
         self.button(QWizard.WizardButton.NextButton).setEnabled(True)
+        self.button(QWizard.WizardButton.CustomButton1).setEnabled(True)
         self.button(QWizard.WizardButton.FinishButton).setEnabled(False)
         self.button(QWizard.WizardButton.CancelButton).setEnabled(False)
         self.login_page.api_test_button.setEnabled(allow_requests)
@@ -3744,10 +3814,11 @@ class RecipientWizard(QWizard):
             level="system",
         )
 
-    def _start_recent_registration_refresh(self, months: int) -> None:
-        if months not in (1, 3):
+    def _start_recent_registration_refresh(self, months: str) -> None:
+        if months not in _RECENT_REGISTRATION_PERIOD_LABELS:
             QMessageBox.warning(self, "بازه نامعتبر", "بازهٔ بازخوانی معتبر نیست.")
             return
+        period_label = _RECENT_REGISTRATION_PERIOD_LABELS[months]
         try:
             records = registration_history()
         except ResultPersistenceError as exc:
@@ -3797,7 +3868,7 @@ class RecipientWizard(QWizard):
             self._set_background_controls_enabled(False)
             self._api_request_queue.put(request)
             self.login_page.append_output(
-                f"بازخوانی خواندنی ثبت‌های {months} ماه اخیر به نشست فعلی صف شد.",
+                f"بازخوانی خواندنی ثبت‌های {period_label} به نشست فعلی صف شد.",
                 level="system",
             )
             return
@@ -3810,7 +3881,7 @@ class RecipientWizard(QWizard):
         self._api_browser_ready = False
         report = self.login_page.append_output
         report(
-            f"بازخوانی خواندنی ثبت‌های {months} ماه اخیر آغاز شد؛ هیچ ثبت یا "
+            f"بازخوانی خواندنی ثبت‌های {period_label} آغاز شد؛ هیچ ثبت یا "
             "آپلودی انجام نمی‌شود.",
             level="system",
         )
@@ -3841,12 +3912,15 @@ class RecipientWizard(QWizard):
             )
 
         def failed(exc: Exception, details: str) -> None:
-            report(f"بازخوانی ثبت‌های یک ماه اخیر متوقف شد: {exc}", level="error")
+            report(
+                f"بازخوانی ثبت‌های {period_label} متوقف شد: {exc}",
+                level="error",
+            )
             report(details, level="debug")
             QMessageBox.warning(self, "بازخوانی از ثنا ناموفق", str(exc))
 
         self._start_background(
-            f"در حال بازخوانی ثبت‌های {months} ماه اخیر...",
+            f"در حال بازخوانی ثبت‌های {period_label}...",
             task,
             lambda _result: report("فرآیند بازخوانی پایان یافت.", level="system"),
             failed,
@@ -3918,10 +3992,13 @@ class RecipientWizard(QWizard):
         matched = int(payload.get("matched") or 0)
         unmatched = int(payload.get("unmatched") or 0)
         detail_failed = int(payload.get("detail_failed") or 0)
-        months = int(payload.get("months") or 1)
+        period = str(payload.get("period") or "month_1")
+        period_label = _RECENT_REGISTRATION_PERIOD_LABELS.get(
+            period, f"{int(payload.get('months') or 1)} ماه"
+        )
         incomplete = detail_failed > 0
         self.login_page.append_output(
-            f"بازخوانی {months} ماه اخیر "
+            f"بازخوانی بازهٔ {period_label} "
             f"{'ناقص پایان یافت' if incomplete else 'تکمیل شد'}؛ "
             f"دریافت‌شده: {checked}، "
             f"بازیابی‌شده در بازه: {received}، "
@@ -3931,7 +4008,7 @@ class RecipientWizard(QWizard):
             level="warning" if incomplete else "success",
         )
         message = (
-            f"بازه: {months} ماه اخیر\nدریافت‌شده: {checked}\n"
+            f"بازه: {period_label}\nدریافت‌شده: {checked}\n"
             f"بازیابی‌شده در بازه: {received}\n"
             f"تطبیق‌یافته: {matched}\n"
             f"به‌روزشده: {updated}\nجدید از ثنا: {imported}\n"

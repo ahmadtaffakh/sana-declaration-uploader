@@ -30,6 +30,7 @@ from sana_declaration_uploader.desktop import (
     PreprocessingPage,
     RecipientReviewPage,
     RecipientWizard,
+    RegistrationHistoryWidget,
     _build_desktop_drafts,
     _close_previous_packaged_instances,
     _days_since_related_date,
@@ -207,6 +208,22 @@ class RecipientWizardTests(unittest.TestCase):
         self.history_patch.stop()
         self.history_directory.cleanup()
 
+    def test_recent_registration_period_options(self) -> None:
+        widget = RegistrationHistoryWidget()
+
+        self.assertEqual(
+            [widget.recent_period_combo.itemText(index) for index in range(
+                widget.recent_period_combo.count()
+            )],
+            ["امروز", "دیروز", "یک هفته", "دو هفته", "سه هفته", "یک ماه", "سه ماه"],
+        )
+        self.assertEqual(
+            [widget.recent_period_combo.itemData(index) for index in range(
+                widget.recent_period_combo.count()
+            )],
+            ["today", "yesterday", "week_1", "week_2", "week_3", "month_1", "month_3"],
+        )
+
     def _wait_for_background(
         self,
         wizard: RecipientWizard,
@@ -330,10 +347,10 @@ class RecipientWizardTests(unittest.TestCase):
 
         report.recent_refresh_button.click()
 
-        callback.assert_called_once_with(1)
+        callback.assert_called_once_with("today")
         report.recent_period_combo.setCurrentIndex(1)
         report.recent_refresh_button.click()
-        self.assertEqual(callback.call_args_list[-1].args, (3,))
+        self.assertEqual(callback.call_args_list[-1].args, ("yesterday",))
         self.assertIn("فیلدهای خالی", report.recent_refresh_button.toolTip())
 
     def test_recent_refresh_fills_only_missing_report_fields(self) -> None:
@@ -508,6 +525,9 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertTrue(wizard.login_page.refresh_counts_button.isEnabled())
         self.assertFalse(wizard.login_page.api_test_button.isEnabled())
         self.assertFalse(wizard.login_page.attach_existing_button.isEnabled())
+        self.assertFalse(
+            wizard.button(QWizard.WizardButton.CustomButton1).isEnabled()
+        )
 
         wizard._api_browser_ready = True
         wizard._set_api_session_controls_enabled()
@@ -517,6 +537,9 @@ class RecipientWizardTests(unittest.TestCase):
         )
         self.assertTrue(
             wizard.login_page.registration_report.review_button.isEnabled()
+        )
+        self.assertTrue(
+            wizard.button(QWizard.WizardButton.CustomButton1).isEnabled()
         )
 
     def test_api_failure_closes_session_and_restores_fetch_buttons(self) -> None:
@@ -691,26 +714,49 @@ class RecipientWizardTests(unittest.TestCase):
                 bundle_dir / "lookups",
             )
 
-    def test_navigation_is_persian_and_aligned_to_the_right(self) -> None:
+    def test_navigation_is_persian_clear_and_cancel_is_at_far_left(self) -> None:
         wizard = RecipientWizard()
         wizard.show()
         self.app.processEvents()
 
-        buttons = [
-            wizard.button(QWizard.WizardButton.CancelButton),
-            wizard.button(QWizard.WizardButton.BackButton),
-            wizard.button(QWizard.WizardButton.NextButton),
-        ]
-        self.assertEqual([button.text() for button in buttons], [
-            "انصراف", "قبلی", "بعدی",
-        ])
-        self.assertTrue(all(button.geometry().x() > wizard.width() / 2 for button in buttons))
+        cancel_button = wizard.button(QWizard.WizardButton.CancelButton)
+        back_button = wizard.button(QWizard.WizardButton.BackButton)
+        next_button = wizard.button(QWizard.WizardButton.NextButton)
+        home_button = wizard.button(QWizard.WizardButton.CustomButton1)
+        self.assertEqual(
+            [button.text() for button in (
+                cancel_button, back_button, next_button, home_button
+            )],
+            ["انصراف", "قبلی", "بعدی", "بازگشت به صفحهٔ اول"],
+        )
+        self.assertLess(cancel_button.geometry().x(), wizard.width() / 3)
+        self.assertTrue(all(
+            button.geometry().x() > wizard.width() / 2
+            for button in (back_button, next_button, home_button)
+        ))
         finish_button = wizard.button(QWizard.WizardButton.FinishButton)
         self.assertTrue(finish_button.isHidden())
-        self.assertFalse(wizard.button(QWizard.WizardButton.BackButton).icon().isNull())
-        self.assertFalse(wizard.button(QWizard.WizardButton.NextButton).icon().isNull())
-        self.assertGreater(buttons[1].geometry().x(), buttons[2].geometry().x())
+        self.assertTrue(all(
+            not button.icon().isNull()
+            for button in (cancel_button, back_button, next_button, home_button)
+        ))
+        self.assertEqual(back_button.objectName(), "SecondaryButton")
+        self.assertEqual(next_button.objectName(), "PrimaryButton")
+        self.assertEqual(cancel_button.objectName(), "OutlineDangerButton")
+        self.assertEqual(home_button.objectName(), "HomeButton")
+        self.assertGreater(back_button.geometry().x(), next_button.geometry().x())
         wizard.close()
+
+    def test_home_navigation_button_returns_to_first_page(self) -> None:
+        wizard = RecipientWizard()
+        wizard.setStartId(wizard.content_page_id)
+        wizard.restart()
+        self.assertEqual(wizard.currentId(), wizard.content_page_id)
+
+        wizard.button(QWizard.WizardButton.CustomButton1).click()
+
+        self.assertEqual(wizard.currentId(), wizard.files_page_id)
+        self.assertEqual(wizard.startId(), wizard.files_page_id)
 
     def test_preprocessing_shows_navigation_processing_feedback(self) -> None:
         wizard = RecipientWizard()
@@ -824,6 +870,17 @@ class RecipientWizardTests(unittest.TestCase):
             "حذف ردیف",
             [button.text() for button in wizard.review_page.findChildren(QPushButton)],
         )
+
+    def test_light_form_fields_use_explicit_readable_text_colors(self) -> None:
+        stylesheet = RecipientWizard().styleSheet()
+
+        field_style = stylesheet.split(
+            "QLineEdit, QTextEdit, QComboBox {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("background-color: #FFFFFF", field_style)
+        self.assertIn("color: #1F2937", field_style)
+        self.assertIn("selection-background-color: #B9D7EE", field_style)
+        self.assertIn("selection-color: #102F49", field_style)
 
     def test_last_page_has_read_only_copyable_python_output(self) -> None:
         wizard = RecipientWizard()
@@ -1859,6 +1916,26 @@ class RecipientWizardTests(unittest.TestCase):
             "1703021515",
         )
 
+    def test_selecting_dashtestan_county_sets_borazjan_city(self) -> None:
+        page = RecipientWizard().preprocessing_page
+        page.set_candidates((RecipientCandidate(
+            source_path=Path(__file__),
+            province="استان بوشهر",
+        ),))
+
+        page.table.item(
+            0, page.HEADERS.index("شهرستان")
+        ).setText("دشتستان")
+
+        self.assertEqual(
+            page.table.item(0, page.HEADERS.index("شهر")).text(),
+            "برازجان",
+        )
+        self.assertEqual(
+            page.table.item(0, page.HEADERS.index("کد شهر")).text(),
+            "1803031520",
+        )
+
     def test_clicking_a_cell_selects_its_whole_row(self) -> None:
         wizard = RecipientWizard()
 
@@ -2020,6 +2097,54 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertEqual(
             save.call_args.kwargs["attachment_paths"], (attachment.resolve(),)
         )
+
+    def test_next_from_content_page_informs_when_no_attachment_was_added(self) -> None:
+        with (
+            patch(
+                "sana_declaration_uploader.desktop._load_saved_attachment_paths",
+                return_value=(),
+            ),
+            patch("sana_declaration_uploader.desktop._save_declaration_settings"),
+            patch("sana_declaration_uploader.desktop._save_attachment_settings"),
+            patch.object(QMessageBox, "information") as information,
+        ):
+            page = DeclarationContentPage()
+            page.set_candidates((RecipientCandidate(
+                source_path=Path("input.docx"), full_name="شخص نمونه"
+            ),))
+            page.subject.setText("موضوع نمونه")
+            page.description.setPlainText("شرح نمونه")
+
+            self.assertTrue(page.validatePage())
+
+        information.assert_called_once()
+        title, message = information.call_args.args[1:3]
+        self.assertEqual(title, "پیوستی اضافه نشده است")
+        self.assertIn("هیچ فایل پیوستی اضافه نشده است", message)
+        self.assertIn("بدون پیوست به مرحلهٔ بعد می‌روند", message)
+
+    def test_next_from_content_page_does_not_inform_when_attachment_exists(self) -> None:
+        with (
+            patch(
+                "sana_declaration_uploader.desktop._load_saved_attachment_paths",
+                return_value=(),
+            ),
+            patch("sana_declaration_uploader.desktop._save_declaration_settings"),
+            patch("sana_declaration_uploader.desktop._save_attachment_settings"),
+            patch.object(QMessageBox, "information") as information,
+        ):
+            page = DeclarationContentPage()
+            page.set_candidates((RecipientCandidate(
+                source_path=Path("input.docx"), full_name="شخص نمونه"
+            ),))
+            page.subject.setText("موضوع نمونه")
+            page.description.setPlainText("شرح نمونه")
+            page.attachment_title.setText("عنوان پیوست")
+            page._add_attachment(Path(__file__))
+
+            self.assertTrue(page.validatePage())
+
+        information.assert_not_called()
 
     def test_descriptions_can_differ_while_attachments_stay_shared(self) -> None:
         with (

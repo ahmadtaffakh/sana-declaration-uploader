@@ -16,6 +16,67 @@ from sana_declaration_uploader.petition_api import SetPetitionDataResult
 
 
 class DirectSetPetitionDataFlowTests(unittest.TestCase):
+    def test_today_refresh_uses_portal_today_for_both_boundaries(self):
+        callback = Mock()
+        with patch.object(
+            api_test_flow,
+            "_portal_json_request",
+            side_effect=[
+                {"TodayDate": "1405/09/05"},
+                {"ObjectList": [], "TotalRecords": 0, "PageNo": 0},
+            ],
+        ) as request:
+            api_test_flow._refresh_recent_registrations(
+                Mock(), (), Mock(), None, callback, months="today"
+            )
+
+        report = json.loads(request.call_args_list[1].kwargs["payload"]["reportData"])
+        self.assertEqual(report["saveFromDate"], "1405/09/05")
+        self.assertEqual(report["saveToDate"], "1405/09/05")
+        self.assertEqual(callback.call_args.args[0]["period"], "today")
+
+    def test_yesterday_refresh_uses_only_previous_portal_day(self):
+        with patch.object(
+            api_test_flow,
+            "_portal_json_request",
+            side_effect=[
+                {"TodayDate": "1405/07/01"},
+                {"ObjectList": [], "TotalRecords": 0, "PageNo": 0},
+            ],
+        ) as request:
+            api_test_flow._refresh_recent_registrations(
+                Mock(), (), Mock(), None, Mock(), months="yesterday"
+            )
+
+        report = json.loads(request.call_args_list[1].kwargs["payload"]["reportData"])
+        self.assertEqual(report["saveFromDate"], "1405/06/31")
+        self.assertEqual(report["saveToDate"], "1405/06/31")
+
+    def test_weekly_refresh_uses_server_date_and_jalali_week_offset(self):
+        callback = Mock()
+        with patch.object(
+            api_test_flow,
+            "_portal_json_request",
+            side_effect=[
+                {"TodayDate": "1405/07/30"},
+                {"ObjectList": [], "TotalRecords": 0, "PageNo": 0},
+            ],
+        ) as request:
+            api_test_flow._refresh_recent_registrations(
+                Mock(), (), Mock(), None, callback, months="week_3"
+            )
+
+        report = json.loads(request.call_args_list[1].kwargs["payload"]["reportData"])
+        self.assertEqual(report["saveFromDate"], "1405/07/09")
+        self.assertEqual(report["saveToDate"], "1405/07/30")
+        self.assertEqual(callback.call_args.args[0]["period"], "week_3")
+
+    def test_weekly_refresh_date_offset_crosses_jalali_month_boundary(self):
+        self.assertEqual(
+            api_test_flow._portal_date_days_before("1405/07/05", 7),
+            "1405/06/29",
+        )
+
     def test_read_failure_keeps_session_available_without_retry(self):
         progress = Mock()
         action = Mock(side_effect=api_test_flow.LiveBrowserError("read_failed"))
