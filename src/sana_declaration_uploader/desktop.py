@@ -3002,26 +3002,35 @@ class LoginPage(QWizardPage):
         stage = str(event.get("stage", ""))
         if stage == "attachment_count":
             count = event.get("attachment_count")
+            item = self.status_table.item(
+                row, self.STATUS_HEADERS.index("تعداد ضمائم در ثنا")
+            )
+            if item is None:
+                item = QTableWidgetItem()
+                self.status_table.setItem(
+                    row,
+                    self.STATUS_HEADERS.index("تعداد ضمائم در ثنا"),
+                    item,
+                )
             if (
                 isinstance(count, int)
                 and not isinstance(count, bool)
                 and count >= 0
             ):
-                item = self.status_table.item(
-                    row, self.STATUS_HEADERS.index("تعداد ضمائم در ثنا")
-                )
-                if item is None:
-                    item = QTableWidgetItem()
-                    self.status_table.setItem(
-                        row,
-                        self.STATUS_HEADERS.index("تعداد ضمائم در ثنا"),
-                        item,
-                    )
                 self._set_attachment_count_item(
                     item,
                     count,
                     str(event.get("attachment_count_checked_at", "")),
                 )
+            else:
+                state = str(event.get("state", "unknown"))
+                self._set_status_item(item, state)
+                detail = str(event.get("message", "")).strip()
+                item.setToolTip(detail)
+            detail = str(event.get("message", "")).strip()
+            self.status_table.item(
+                row, self.STATUS_HEADERS.index("توضیح")
+            ).setText(detail)
             return
         header = "وضعیت اظهارنامه" if stage == "petition" else "وضعیت پیوست"
         item = self.status_table.item(row, self.STATUS_HEADERS.index(header))

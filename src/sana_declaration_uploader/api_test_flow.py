@@ -62,6 +62,7 @@ READY_FOR_PAYMENT_URL = (
     "https://person.adliran.ir/Offices/SetPetitionToReadyForPaymentState"
 )
 GET_PERSON_SIGNATURE_URL = "https://person.adliran.ir/Offices/GetPersonDataSign"
+PORTAL_READ_TIMEOUT_MS = 60_000
 StatusCallback = Callable[[dict[str, object]], None]
 
 
@@ -1059,8 +1060,10 @@ def _review_petitions(
         if str(petition.get("No") or "").strip() != code:
             raise LiveBrowserError("tracked_petition_number_mismatch")
         petition = dict(petition)
-        petition["JSSPetitionDocumentCount"] = _get_uploaded_attachment_count(
-            page, code
+        petition["JSSPetitionDocumentCount"] = _run_logged_stage(
+            progress,
+            f"دریافت تعداد ضمائم اظهارنامه با کد رهگیری {code}",
+            lambda code=code: _get_uploaded_attachment_count(page, code),
         )
         if on_petition_review is not None:
             on_petition_review(code, petition)
@@ -1446,24 +1449,35 @@ def _get_uploaded_attachment_count(page: object, petition_no: str) -> int:
         raise LiveBrowserError("attachment_count_petition_number_missing")
     try:
         response = page.evaluate(
-            """async ({ url, petitionNo }) => {
-            const response = await fetch(url, {
-                method: 'POST', credentials: 'include',
-                headers: {
-                    'accept': 'application/json, text/plain, */*',
-                    'content-type': 'application/json;charset=UTF-8',
-                    'x-requested-with': 'XMLHttpRequest',
-                },
-                body: JSON.stringify({
-                    petitionNo,
-                    pageNumber: 0,
-                    pageSize: 1000,
-                    stateDocument: '1',
-                }),
-            });
-            return { status: response.status, text: await response.text() };
+            """async ({ url, petitionNo, timeoutMs }) => {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            try {
+                const response = await fetch(url, {
+                    method: 'POST', credentials: 'include',
+                    signal: controller.signal,
+                    headers: {
+                        'accept': 'application/json, text/plain, */*',
+                        'content-type': 'application/json;charset=UTF-8',
+                        'x-requested-with': 'XMLHttpRequest',
+                    },
+                    body: JSON.stringify({
+                        petitionNo,
+                        pageNumber: 0,
+                        pageSize: 1000,
+                        stateDocument: '1',
+                    }),
+                });
+                return { status: response.status, text: await response.text() };
+            } finally {
+                clearTimeout(timer);
+            }
         }""",
-            {"url": GET_PETITION_DOCUMENTS_URL, "petitionNo": petition_no},
+            {
+                "url": GET_PETITION_DOCUMENTS_URL,
+                "petitionNo": petition_no,
+                "timeoutMs": PORTAL_READ_TIMEOUT_MS,
+            },
         )
     except Exception as exc:
         raise LiveBrowserError("attachment_count_lookup_failed") from exc
@@ -1528,21 +1542,52 @@ def _store_final_attachment_count(
 ) -> int:
     """Read and persist the portal's final attachment count for one row."""
 
-    petition = _run_logged_stage(
-        progress,
-        f"بررسی نهایی تعداد ضمیمه‌های ردیف {row_index} از {row_count}",
-        lambda: _get_petition_by_tracking_code(page, tracking_code),
+    _report_status(
+        status,
+        draft,
+        "attachment_count",
+        "running",
+        tracking_code=tracking_code,
+        message="در حال دریافت تعداد ضمائم از ثنا.",
     )
-    if str(petition.get("No") or "").strip() != tracking_code.strip():
-        raise LiveBrowserError("attachment_count_petition_mismatch")
-    count = _get_uploaded_attachment_count(page, tracking_code)
-    minimum = len(draft.attachments) if expected_minimum is None else expected_minimum
-    if count < minimum:
-        raise LiveBrowserError("attachment_count_inconsistent")
     try:
+        petition = _run_logged_stage(
+            progress,
+            f"بررسی نهایی اظهارنامه ردیف {row_index} از {row_count}",
+            lambda: _get_petition_by_tracking_code(page, tracking_code),
+        )
+        if str(petition.get("No") or "").strip() != tracking_code.strip():
+            raise LiveBrowserError("attachment_count_petition_mismatch")
+        count = _run_logged_stage(
+            progress,
+            f"دریافت تعداد ضمائم ردیف {row_index} از {row_count}",
+            lambda: _get_uploaded_attachment_count(page, tracking_code),
+        )
+        minimum = (
+            len(draft.attachments)
+            if expected_minimum is None
+            else expected_minimum
+        )
+        if count < minimum:
+            raise LiveBrowserError("attachment_count_inconsistent")
         save_attachment_count(draft, tracking_code, count)
-    except ResultPersistenceError as exc:
-        raise LiveBrowserError("attachment_count_persistence_failed") from exc
+    except Exception as exc:
+        error = (
+            LiveBrowserError("attachment_count_persistence_failed")
+            if isinstance(exc, ResultPersistenceError)
+            else exc
+        )
+        _report_status(
+            status,
+            draft,
+            "attachment_count",
+            "failed",
+            tracking_code=tracking_code,
+            message="تعداد ضمائم از ثنا دریافت یا ذخیره نشد.",
+        )
+        if error is not exc:
+            raise error from exc
+        raise
     _report_status(
         status,
         draft,

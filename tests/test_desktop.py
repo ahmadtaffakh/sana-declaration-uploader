@@ -1093,6 +1093,13 @@ class RecipientWizardTests(unittest.TestCase):
             "attachment_count": 0,
             "attachment_count_checked_at": "1405/07/27 10:30",
         })
+        page.update_operation_status({
+            "source_path": str(source.resolve()),
+            "source_recipient_ordinal": 2,
+            "stage": "attachment_count",
+            "state": "failed",
+            "message": "تعداد ضمائم از ثنا دریافت نشد.",
+        })
 
         self.assertEqual(page.output_tabs.tabText(0), "وضعیت اظهارنامه‌ها")
         self.assertEqual(page.output_tabs.tabText(1), "گزارش ثبت")
@@ -1110,7 +1117,21 @@ class RecipientWizardTests(unittest.TestCase):
             "؟ نیازمند بررسی 1 از 2",
         )
         self.assertEqual(page.status_table.item(0, count_column).text(), "0")
-        self.assertEqual(page.status_table.item(1, count_column).text(), "—")
+        self.assertEqual(
+            page.status_table.item(
+                0, page.STATUS_HEADERS.index("توضیح")
+            ).text(),
+            "",
+        )
+        self.assertEqual(
+            page.status_table.item(1, count_column).text(), "✕ ناموفق"
+        )
+        self.assertEqual(
+            page.status_table.item(
+                1, page.STATUS_HEADERS.index("توضیح")
+            ).text(),
+            "تعداد ضمائم از ثنا دریافت نشد.",
+        )
         self.assertIn(
             "1405/07/27 10:30",
             page.status_table.item(0, count_column).toolTip(),

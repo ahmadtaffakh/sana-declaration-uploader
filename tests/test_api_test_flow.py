@@ -512,6 +512,7 @@ class DirectSetPetitionDataFlowTests(unittest.TestCase):
 
     def test_review_petition_returns_only_exact_tracking_code_response(self):
         callback = Mock()
+        progress = []
         petition = {
             "No": "T-1",
             "Description": "شرح",
@@ -527,13 +528,17 @@ class DirectSetPetitionDataFlowTests(unittest.TestCase):
             ) as attachment_count,
         ):
             api_test_flow._review_petitions(
-                Mock(), ("T-1",), Mock(), None, callback
+                Mock(), ("T-1",), Mock(), progress.append, callback
             )
 
         attachment_count.assert_called_once()
         reviewed = callback.call_args.args[1]
         self.assertEqual(reviewed["JSSPetitionDocumentCount"], 3)
         self.assertEqual(petition["JSSPetitionDocumentCount"], 0)
+        self.assertTrue(any(
+            "شروع مرحله: دریافت تعداد ضمائم اظهارنامه" in event
+            for event in progress
+        ))
 
     def test_review_petition_reports_row_failure_event_before_reraising(self):
         code = "2" * 16
@@ -789,13 +794,19 @@ class DirectSetPetitionDataFlowTests(unittest.TestCase):
             for item in progress
         ))
         self.assertEqual(statuses[0]["stage"], "attachment_count")
-        self.assertEqual(statuses[0]["attachment_count"], 4)
-        self.assertTrue(statuses[0]["attachment_count_checked_at"])
+        self.assertEqual(statuses[0]["state"], "running")
+        self.assertEqual(statuses[-1]["attachment_count"], 4)
+        self.assertTrue(statuses[-1]["attachment_count_checked_at"])
         self.assertIn(
             api_test_flow.GET_PETITION_DOCUMENTS_URL,
             str(page.evaluate.call_args_list[1]),
         )
-        self.assertIn("stateDocument: '1'", page.evaluate.call_args_list[1].args[0])
+        count_script, count_arguments = page.evaluate.call_args_list[1].args
+        self.assertIn("stateDocument: '1'", count_script)
+        self.assertIn("AbortController", count_script)
+        self.assertEqual(
+            count_arguments["timeoutMs"], api_test_flow.PORTAL_READ_TIMEOUT_MS
+        )
 
     def test_rejects_invalid_final_attachment_count(self):
         page = Mock()
@@ -817,6 +828,7 @@ class DirectSetPetitionDataFlowTests(unittest.TestCase):
             },
         ]
 
+        statuses = []
         with self.assertRaisesRegex(
             api_test_flow.LiveBrowserError, "attachment_count_response_invalid"
         ):
@@ -827,7 +839,12 @@ class DirectSetPetitionDataFlowTests(unittest.TestCase):
                 1,
                 1,
                 None,
+                statuses.append,
             )
+
+        self.assertEqual(statuses[-1]["stage"], "attachment_count")
+        self.assertEqual(statuses[-1]["state"], "failed")
+        self.assertEqual(statuses[-1]["tracking_code"], "T-0001")
 
     def test_uploaded_attachment_count_can_be_zero(self):
         page = Mock()
