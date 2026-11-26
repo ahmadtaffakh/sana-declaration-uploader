@@ -37,7 +37,10 @@ from PySide6.QtGui import (
     QDropEvent,
     QKeySequence,
     QIcon,
+    QPainter,
     QPalette,
+    QPen,
+    QPixmap,
     QShortcut,
 )
 from PySide6.QtWidgets import (
@@ -145,7 +148,7 @@ _RECENT_REGISTRATION_PERIODS = (
     ("month_3", "سه ماه"),
 )
 _RECENT_REGISTRATION_PERIOD_LABELS = dict(_RECENT_REGISTRATION_PERIODS)
-_SANA_PETITIONS_URL = "https://person.adliran.ir/LegalPerson/SetPetitions"
+_SANA_PETITIONS_URL = "https://person.adliran.ir/LegalPerson/Index"
 
 
 def _saved_attachment_count(
@@ -348,15 +351,40 @@ QPushButton#OutlineDangerButton {
     font-weight: 600;
 }
 QPushButton#OutlineDangerButton:hover { background-color: #FDEBEC; }
-QPushButton#SessionButton, QPushButton#HomeButton {
+QPushButton#HomeButton {
     background-color: #0F766E;
     border-color: #0F766E;
     color: #FFFFFF;
     font-weight: 700;
 }
-QPushButton#SessionButton:hover, QPushButton#HomeButton:hover {
+QPushButton#HomeButton:hover {
     background-color: #0B615A;
 }
+QPushButton#SessionButton {
+    background-color: #C65D13;
+    border-color: #C65D13;
+    color: #FFFFFF;
+    font-weight: 700;
+}
+QPushButton#SessionButton:hover { background-color: #9E470D; }
+QPushButton#AddFileButton {
+    min-height: 42px;
+    background-color: #247A3D;
+    border-color: #247A3D;
+    color: #FFFFFF;
+    font-size: 12pt;
+    font-weight: 700;
+}
+QPushButton#AddFileButton:hover { background-color: #1D6532; }
+QPushButton#DeleteFileButton {
+    min-height: 42px;
+    background-color: #B42318;
+    border-color: #B42318;
+    color: #FFFFFF;
+    font-size: 11pt;
+    font-weight: 700;
+}
+QPushButton#DeleteFileButton:hover { background-color: #8F1D14; }
 QPushButton#ExitButton {
     background-color: #B42318;
     border-color: #B42318;
@@ -1073,6 +1101,11 @@ class RegistrationHistoryWidget(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
+        header = self.table.horizontalHeader()
+        copy_column = self.HEADERS.index("کپی کد رهگیری")
+        sana_column = self.HEADERS.index("نمایش در ثنا")
+        header.moveSection(header.visualIndex(copy_column), 0)
+        header.moveSection(header.visualIndex(sana_column), 1)
         self.table.setMinimumHeight(210)
         self.review_button = QPushButton("واکشی یک ردیف از ثنا")
         self.review_button.setObjectName("SecondaryButton")
@@ -1295,8 +1328,28 @@ class FileSelectionPage(QWizardPage):
         self.file_count_label.setObjectName("MetricLabel")
         add_button = QPushButton("افزودن فایل‌ها")
         remove_button = QPushButton("حذف انتخاب‌شده")
-        add_button.setObjectName("SecondaryButton")
-        remove_button.setObjectName("OutlineDangerButton")
+        add_button.setObjectName("AddFileButton")
+        remove_button.setObjectName("DeleteFileButton")
+        plus_pixmap = QPixmap(28, 28)
+        plus_pixmap.fill(Qt.GlobalColor.transparent)
+        plus_painter = QPainter(plus_pixmap)
+        plus_painter.setPen(
+            QPen(
+                QColor("#FFFFFF"),
+                4,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+            )
+        )
+        plus_painter.drawLine(14, 5, 14, 23)
+        plus_painter.drawLine(5, 14, 23, 14)
+        plus_painter.end()
+        add_button.setIcon(QIcon(plus_pixmap))
+        remove_button.setIcon(
+            self.style().standardIcon(QStyle.StandardPixmap.SP_TrashIcon)
+        )
+        add_button.setIconSize(QSize(28, 28))
+        remove_button.setIconSize(QSize(28, 28))
         add_button.setToolTip(
             "یک یا چند فایل Word، PDF متنی یا TXT را از رایانه انتخاب می‌کند. "
             "در این مرحله چیزی در ثنا ثبت نمی‌شود."
@@ -2813,7 +2866,9 @@ class LoginPage(QWizardPage):
     def _copy_selected_status_rows(self) -> None:
         rows = sorted({index.row() for index in self.status_table.selectedIndexes()})
         if not rows:
-            self.status_message.setText("برای کپی، یک یا چند ردیف را انتخاب کنید.")
+            message = "برای کپی، ابتدا یک یا چند ردیف را انتخاب کنید."
+            self.status_message.setText(message)
+            QMessageBox.information(self, "کپی ردیف‌ها", message)
             return
 
         def cell_text(row: int, column: int) -> str:
@@ -3270,8 +3325,8 @@ class RecipientWizard(QWizard):
             QWizard.WizardButton.Stretch,
             QWizard.WizardButton.CancelButton,
         ])
-        self.setButtonText(QWizard.WizardButton.BackButton, "قبلی")
-        self.setButtonText(QWizard.WizardButton.NextButton, "بعدی")
+        self.setButtonText(QWizard.WizardButton.BackButton, "→")
+        self.setButtonText(QWizard.WizardButton.NextButton, "←")
         self.setButtonText(QWizard.WizardButton.CancelButton, "انصراف")
         self.setButtonText(
             QWizard.WizardButton.CustomButton1, "بازگشت به صفحهٔ اول"
@@ -3280,12 +3335,6 @@ class RecipientWizard(QWizard):
         next_button = self.button(QWizard.WizardButton.NextButton)
         cancel_button = self.button(QWizard.WizardButton.CancelButton)
         home_button = self.button(QWizard.WizardButton.CustomButton1)
-        back_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowForward)
-        )
-        next_button.setIcon(
-            self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowBack)
-        )
         cancel_button.setIcon(
             self.style().standardIcon(QStyle.StandardPixmap.SP_DialogCancelButton)
         )
@@ -3294,6 +3343,12 @@ class RecipientWizard(QWizard):
         )
         for button in (back_button, next_button, cancel_button, home_button):
             button.setIconSize(QSize(18, 18))
+        for button in (back_button, next_button):
+            button.setStyleSheet("font-size: 24px; font-weight: 800; min-width: 58px;")
+        back_button.setToolTip("رفتن به مرحلهٔ قبلی")
+        back_button.setAccessibleName("مرحلهٔ قبلی")
+        next_button.setToolTip("رفتن به مرحلهٔ بعدی")
+        next_button.setAccessibleName("مرحلهٔ بعدی")
         back_button.setObjectName("SecondaryButton")
         next_button.setObjectName("PrimaryButton")
         cancel_button.setObjectName("OutlineDangerButton")
@@ -3601,15 +3656,18 @@ class RecipientWizard(QWizard):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._exit_requested:
-            self.content_page.persist_settings()
-            self.login_page._save_credentials()
-            super().closeEvent(event)
-            return
         operation_active = bool(
             self._background_thread is not None
             or self._file_extraction_thread is not None
         )
+        if self._exit_requested:
+            if operation_active:
+                event.ignore()
+                return
+            self.content_page.persist_settings()
+            self.login_page._save_credentials()
+            super().closeEvent(event)
+            return
         QMessageBox.warning(
             self,
             "هشدار خروج",

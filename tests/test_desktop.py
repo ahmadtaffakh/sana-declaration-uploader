@@ -312,7 +312,18 @@ class RecipientWizardTests(unittest.TestCase):
 
         self.assertEqual(QApplication.clipboard().text(), tracking_code)
         open_url.assert_called_once_with(
-            QUrl("https://person.adliran.ir/LegalPerson/SetPetitions")
+            QUrl("https://person.adliran.ir/LegalPerson/Index")
+        )
+
+    def test_registration_history_action_columns_are_on_the_right(self) -> None:
+        report = RegistrationHistoryWidget()
+        header = report.table.horizontalHeader()
+
+        self.assertEqual(
+            header.visualIndex(report.HEADERS.index("کپی کد رهگیری")), 0
+        )
+        self.assertEqual(
+            header.visualIndex(report.HEADERS.index("نمایش در ثنا")), 1
         )
 
     def test_registration_history_has_one_click_tracking_code_copy(self) -> None:
@@ -829,7 +840,7 @@ class RecipientWizardTests(unittest.TestCase):
             [button.text() for button in (
                 cancel_button, back_button, next_button, home_button
             )],
-            ["انصراف", "قبلی", "بعدی", "بازگشت به صفحهٔ اول"],
+            ["انصراف", "→", "←", "بازگشت به صفحهٔ اول"],
         )
         self.assertLess(cancel_button.geometry().x(), wizard.width() / 3)
         self.assertTrue(all(
@@ -839,14 +850,18 @@ class RecipientWizardTests(unittest.TestCase):
         finish_button = wizard.button(QWizard.WizardButton.FinishButton)
         self.assertTrue(finish_button.isHidden())
         self.assertTrue(all(
-            not button.icon().isNull()
-            for button in (cancel_button, back_button, next_button, home_button)
+            not button.icon().isNull() for button in (cancel_button, home_button)
         ))
+        self.assertTrue(back_button.icon().isNull())
+        self.assertTrue(next_button.icon().isNull())
+        self.assertIn("24px", back_button.styleSheet())
+        self.assertIn("24px", next_button.styleSheet())
         self.assertEqual(back_button.objectName(), "SecondaryButton")
         self.assertEqual(next_button.objectName(), "PrimaryButton")
         self.assertEqual(cancel_button.objectName(), "OutlineDangerButton")
         self.assertEqual(home_button.objectName(), "HomeButton")
         self.assertGreater(back_button.geometry().x(), next_button.geometry().x())
+        wizard._exit_requested = True
         wizard.close()
 
     def test_login_fields_are_displayed_on_the_first_page(self) -> None:
@@ -1142,7 +1157,7 @@ class RecipientWizardTests(unittest.TestCase):
         )
 
         with patch.object(QMessageBox, "information") as information:
-            page._copy_selected_status_rows()
+            page.copy_status_button.click()
 
         mime_data = QApplication.clipboard().mimeData()
         lines = mime_data.text().splitlines()
@@ -1164,6 +1179,16 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertIn("2 ردیف کپی شد", information.call_args.args[2])
         self.assertIn("Word یا Excel", information.call_args.args[2])
         self.assertEqual(page.status_message.text(), information.call_args.args[2])
+        QApplication.clipboard().clear()
+
+    def test_last_page_copy_button_explains_missing_selection(self) -> None:
+        page = RecipientWizard().login_page
+
+        with patch.object(QMessageBox, "information") as information:
+            page.copy_status_button.click()
+
+        information.assert_called_once()
+        self.assertIn("ابتدا یک یا چند ردیف", information.call_args.args[2])
 
     def test_last_page_shows_queue_feedback_in_ghost_message(self) -> None:
         page = RecipientWizard().login_page
@@ -1177,6 +1202,22 @@ class RecipientWizardTests(unittest.TestCase):
 
         self.assertEqual(report.recent_refresh_button.text(), "واکشی لیست از ثنا")
         self.assertEqual(report.review_button.text(), "واکشی یک ردیف از ثنا")
+
+    def test_file_buttons_have_large_green_add_and_red_delete_actions(self) -> None:
+        wizard = RecipientWizard()
+        page = wizard.files_page
+        add_button = page.findChild(QPushButton, "AddFileButton")
+        delete_button = page.findChild(QPushButton, "DeleteFileButton")
+
+        self.assertIsNotNone(add_button)
+        self.assertIsNotNone(delete_button)
+        self.assertFalse(add_button.icon().isNull())
+        self.assertFalse(delete_button.icon().isNull())
+        self.assertEqual(add_button.iconSize(), QSize(28, 28))
+        self.assertEqual(delete_button.iconSize(), QSize(28, 28))
+        stylesheet = wizard.styleSheet()
+        self.assertIn("QPushButton#AddFileButton", stylesheet)
+        self.assertIn("QPushButton#DeleteFileButton", stylesheet)
 
     def test_refreshing_existing_status_row_does_not_reinsert_items(self) -> None:
         page = RecipientWizard().login_page
@@ -1586,6 +1627,10 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertEqual(page.close_browser_button.objectName(), "SessionButton")
         self.assertTrue(page.close_browser_button.toolTip())
         self.assertTrue(page.close_browser_button.isHidden())
+        session_style = page.window().styleSheet().split(
+            "QPushButton#SessionButton {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("background-color: #C65D13", session_style)
         self.assertEqual(page.exit_button.text(), "خروج از برنامه")
         self.assertEqual(page.exit_button.objectName(), "ExitButton")
         self.assertTrue(page.exit_button.toolTip())
@@ -1619,6 +1664,7 @@ class RecipientWizardTests(unittest.TestCase):
             ],
             [],
         )
+        wizard._exit_requested = True
         wizard.close()
 
     def test_first_page_places_all_credential_fields_on_one_row(self) -> None:
@@ -2878,6 +2924,16 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertTrue(stop_event.is_set())
         wizard._background_thread = None
         wizard.close()
+
+    def test_repeated_close_cannot_destroy_an_active_thread(self) -> None:
+        wizard = RecipientWizard()
+        wizard._background_thread = object()
+        wizard._exit_requested = True
+        event = QCloseEvent()
+
+        wizard.closeEvent(event)
+
+        self.assertFalse(event.isAccepted())
 
     def test_exit_button_closes_browser_and_application_without_message(self) -> None:
         wizard = RecipientWizard()
