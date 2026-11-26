@@ -145,6 +145,7 @@ _RECENT_REGISTRATION_PERIODS = (
     ("month_3", "سه ماه"),
 )
 _RECENT_REGISTRATION_PERIOD_LABELS = dict(_RECENT_REGISTRATION_PERIODS)
+_SANA_PETITIONS_URL = "https://person.adliran.ir/LegalPerson/SetPetitions"
 
 
 def _saved_attachment_count(
@@ -205,9 +206,15 @@ QLabel#Guidance {
     color: #234765;
     padding: 10px 12px;
 }
+QLabel#GhostMessage {
+    color: #5F6F7F;
+    background-color: transparent;
+    padding: 4px 8px;
+}
 QListWidget, QTableWidget {
     background-color: #FFFFFF;
     alternate-background-color: #E9EFF5;
+    color: #1F2937;
     border: 1px solid #CFDAE5;
     border-radius: 6px;
     gridline-color: #DCE5ED;
@@ -1027,6 +1034,8 @@ class RegistrationHistoryWidget(QWidget):
         "مخاطبان ثنا",
         "منبع",
         "فایل Word",
+        "کپی کد رهگیری",
+        "نمایش در ثنا",
     )
     FIELDS = (
         "registered_at",
@@ -1065,7 +1074,7 @@ class RegistrationHistoryWidget(QWidget):
             QHeaderView.ResizeMode.ResizeToContents
         )
         self.table.setMinimumHeight(210)
-        self.review_button = QPushButton("بررسی از ثنا")
+        self.review_button = QPushButton("واکشی یک ردیف از ثنا")
         self.review_button.setObjectName("SecondaryButton")
         self.review_button.setToolTip(
             "ابتدا یک ردیف را انتخاب کنید. اطلاعات همان اظهارنامه و تعداد واقعی ضمائم "
@@ -1081,7 +1090,7 @@ class RegistrationHistoryWidget(QWidget):
         self.recent_period_combo.setToolTip(
             "بازه‌ای را انتخاب کنید که فهرست ثبت‌های ثنا از آن خوانده شود."
         )
-        self.recent_refresh_button = QPushButton("بازخوانی ثبت‌های ثنا")
+        self.recent_refresh_button = QPushButton("واکشی لیست از ثنا")
         self.recent_refresh_button.setObjectName("SecondaryButton")
         self.recent_refresh_button.setToolTip(
             "ثبت‌های بازهٔ انتخاب‌شده را از ثنا می‌خواند. فیلدهای خالی سابقه‌های "
@@ -1106,6 +1115,7 @@ class RegistrationHistoryWidget(QWidget):
         layout.addWidget(self.message)
         self.search.textChanged.connect(self._apply_filter)
         self.review_button.clicked.connect(self._review_selected)
+        self.table.itemDoubleClicked.connect(self._review_double_clicked)
         self.recent_refresh_button.clicked.connect(self._refresh_recent)
         self.refresh()
 
@@ -1146,10 +1156,64 @@ class RegistrationHistoryWidget(QWidget):
                         "این سابقه از فهرست ثنا دریافت شده و به فایل Word حدس زده نشده است."
                     )
                 self.table.setItem(row, column, item)
+            tracking_code = str(record.get("tracking_code") or "").strip()
+            copy_column = self.HEADERS.index("کپی کد رهگیری")
+            self.table.setItem(row, copy_column, QTableWidgetItem())
+            copy_button = QPushButton("کپی")
+            copy_button.setObjectName("TableIconButton")
+            copy_button.setIcon(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton)
+            )
+            copy_button.setToolTip("کپی کد رهگیری همین ردیف")
+            copy_button.setAccessibleName(
+                f"کپی کد رهگیری {tracking_code}"
+            )
+            copy_button.setEnabled(bool(tracking_code))
+            copy_button.clicked.connect(
+                lambda checked=False, code=tracking_code: self._copy_tracking_code(
+                    code
+                )
+            )
+            self.table.setCellWidget(row, copy_column, copy_button)
+            action_column = self.HEADERS.index("نمایش در ثنا")
+            self.table.setItem(row, action_column, QTableWidgetItem())
+            open_button = QPushButton()
+            open_button.setObjectName("TableIconButton")
+            open_button.setIcon(
+                self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
+            )
+            open_button.setToolTip(
+                "کد رهگیری این ردیف در کلیپ‌بورد کپی و صفحهٔ اظهارنامه‌های ثنا باز می‌شود."
+            )
+            open_button.setAccessibleName(
+                f"بازکردن اظهارنامه با کد رهگیری {tracking_code} در ثنا"
+            )
+            open_button.setEnabled(bool(tracking_code))
+            open_button.clicked.connect(
+                lambda checked=False, code=tracking_code: self._open_in_sana(code)
+            )
+            self.table.setCellWidget(row, action_column, open_button)
         self.table.setSortingEnabled(True)
         self.table.sortItems(0, Qt.SortOrder.DescendingOrder)
         self.message.setText(f"تعداد سوابق ثبت‌شده: {len(rows)}")
         self._apply_filter(self.search.text())
+
+    def _copy_tracking_code(self, tracking_code: str) -> None:
+        if not tracking_code:
+            return
+        QApplication.clipboard().setText(tracking_code)
+        self.message.setText("کد رهگیری این ردیف در کلیپ‌بورد کپی شد.")
+
+    def _open_in_sana(self, tracking_code: str) -> None:
+        if not tracking_code:
+            return
+        QApplication.clipboard().setText(tracking_code)
+        if not QDesktopServices.openUrl(QUrl(_SANA_PETITIONS_URL)):
+            QMessageBox.warning(
+                self,
+                "بازکردن ثنا ممکن نشد",
+                "کد رهگیری کپی شد، اما مرورگر برای بازکردن سامانهٔ ثنا در دسترس نبود.",
+            )
 
     def _apply_filter(self, text: str) -> None:
         query = _normalized_report_search(text)
@@ -1181,6 +1245,9 @@ class RegistrationHistoryWidget(QWidget):
                 if not self.table.isRowHidden(index)
             ]
             row = visible_rows[0] if len(visible_rows) == 1 else -1
+        self._review_row(row)
+
+    def _review_row(self, row: int) -> None:
         item = self.table.item(row, 0) if row >= 0 else None
         stored = item.data(int(Qt.ItemDataRole.UserRole) + 1) if item else None
         try:
@@ -1194,6 +1261,9 @@ class RegistrationHistoryWidget(QWidget):
             return
         if self.review_callback is not None:
             self.review_callback(record)
+
+    def _review_double_clicked(self, item: QTableWidgetItem) -> None:
+        self._review_row(item.row())
 
     def _refresh_recent(self) -> None:
         if self.recent_refresh_callback is not None:
@@ -1243,10 +1313,11 @@ class FileSelectionPage(QWizardPage):
         buttons.addWidget(remove_button)
         buttons.addStretch()
 
-        layout = QVBoxLayout(self)
+        self.main_layout = QVBoxLayout(self)
         history_label = QLabel("<b>گزارش اظهارنامه‌های ثبت‌شده</b>")
-        layout.addWidget(history_label)
-        layout.addWidget(self.registration_report)
+        history_label.setObjectName("FieldLabel")
+        self.main_layout.addWidget(history_label)
+        self.main_layout.addWidget(self.registration_report)
         guidance = QLabel(
             "راهنما: فایل یا فایل‌های مربوط به یک پرونده را هم‌زمان اضافه کنید. "
             "برنامه مشخصات اشخاص، نقش آنها و شماره‌های مرتبط را استخراج می‌کند. "
@@ -1254,15 +1325,15 @@ class FileSelectionPage(QWizardPage):
         )
         guidance.setObjectName("Guidance")
         guidance.setWordWrap(True)
-        layout.addWidget(guidance)
+        self.main_layout.addWidget(guidance)
         files_label = QLabel(
             "فایل‌ها را اینجا رها کنید یا با دکمه زیر انتخاب کنید:"
         )
         files_label.setObjectName("FieldLabel")
-        layout.addWidget(files_label)
-        layout.addWidget(self.file_list)
-        layout.addWidget(self.file_count_label)
-        layout.addLayout(buttons)
+        self.main_layout.addWidget(files_label)
+        self.main_layout.addWidget(self.file_list)
+        self.main_layout.addWidget(self.file_count_label)
+        self.main_layout.addLayout(buttons)
 
     def selected_paths(self) -> list[Path]:
         return [
@@ -2530,9 +2601,9 @@ class LoginPage(QWizardPage):
         self.exit_callback = None
         self.stop_callback = None
         self._operation_rows: dict[tuple[str, int], int] = {}
-        self.setTitle("<b>مرحله ۵ از ۵ — ورود امن به سامانه ثنا</b>")
+        self.setTitle("<b>مرحله ۵ از ۵ — اجرای کنترل‌شده عملیات ثنا</b>")
         self.setSubTitle(
-            "مشخصات ورود را کامل کنید، سپس عملیات موردنظر را از بخش مناسب انتخاب کنید."
+            "اطلاعات ورود مرحلهٔ اول را بررسی و سپس عملیات موردنظر را انتخاب کنید."
         )
 
         saved = _load_login_settings()
@@ -2591,6 +2662,7 @@ class LoginPage(QWizardPage):
         )
         guidance.setObjectName("Guidance")
         guidance.setWordWrap(True)
+        credentials_layout.addWidget(guidance)
 
         self.api_test_button = QPushButton(
             "ثبت اظهارنامه، افزودن پیوست و امضای شخص"
@@ -2710,16 +2782,19 @@ class LoginPage(QWizardPage):
             "ردیف‌های انتخاب‌شده را همراه عنوان ستون‌ها برای چسباندن در Excel یا Word کپی می‌کند."
         )
         self.copy_status_button.clicked.connect(self._copy_selected_status_rows)
+        self.status_message = QLabel("آمادهٔ نمایش اظهارنامه‌های در صف")
+        self.status_message.setObjectName("GhostMessage")
+        self.status_message.setWordWrap(False)
+        self.status_message.setAccessibleName("پیام وضعیت صفحهٔ آخر")
         status_tools = QHBoxLayout()
-        status_tools.addStretch()
+        status_tools.addWidget(self.status_message, 1)
         status_tools.addWidget(self.copy_status_button)
 
-        layout = QVBoxLayout(self)
-        layout.addWidget(guidance)
-        layout.addWidget(self.credentials_group)
-        layout.addLayout(self.action_row)
-        layout.addLayout(status_tools)
-        layout.addWidget(self.output_tabs, 1)
+        self.main_layout = QVBoxLayout(self)
+        self.main_layout.addWidget(self.credentials_group)
+        self.main_layout.addLayout(self.action_row)
+        self.main_layout.addLayout(status_tools)
+        self.main_layout.addWidget(self.output_tabs, 1)
 
         for field in (
             self.national_code, self.password, self.legal_identity, self.otp
@@ -2738,6 +2813,7 @@ class LoginPage(QWizardPage):
     def _copy_selected_status_rows(self) -> None:
         rows = sorted({index.row() for index in self.status_table.selectedIndexes()})
         if not rows:
+            self.status_message.setText("برای کپی، یک یا چند ردیف را انتخاب کنید.")
             return
 
         def cell_text(row: int, column: int) -> str:
@@ -2765,6 +2841,11 @@ class LoginPage(QWizardPage):
             f'<table dir="rtl" border="1" cellspacing="0">{html_rows}</table>'
         )
         QApplication.clipboard().setMimeData(mime_data)
+        message = (
+            f"{len(rows)} ردیف کپی شد؛ می‌توانید آن را در فایل Word یا Excel جای‌گذاری کنید."
+        )
+        self.status_message.setText(message)
+        QMessageBox.information(self, "کپی ردیف‌ها", message)
 
     def show_registration_history(self) -> None:
         self.registration_report.refresh()
@@ -2830,6 +2911,9 @@ class LoginPage(QWizardPage):
                     self._set_status_item(item, value)
                 else:
                     item.setText(value)
+        self.status_message.setText(
+            f"{self.status_table.rowCount()} اظهارنامه در صف نمایش داده شد."
+        )
 
     def show_ready_operation_rows(
         self, drafts: tuple[DeclarationDraft, ...]
@@ -2955,64 +3039,26 @@ class LoginPage(QWizardPage):
                 "مسیر ثبت موقت مقداردهی نشده است.",
             )
             return
-        missing = any(
-            not field.text().strip()
-            for field in (self.national_code, self.password, self.legal_identity)
-        )
-        session_active = bool(
-            self.api_session_active_callback
-            and self.api_session_active_callback()
-        )
-        if missing or (not self.otp.text().strip() and not session_active):
-            QMessageBox.warning(
-                self,
-                "اطلاعات ورود ناقص",
-                "کد ملی/شناسه، رمز عبور و شناسه شخص حقوقی را کامل کنید. "
-                "برای نشست تازه، OTP هم لازم است.",
-            )
+        credentials = self._validated_credentials()
+        if credentials is None:
             return
-        self._save_credentials()
-        self.api_test_callback(self._credentials())
+        self.api_test_callback(credentials)
 
     def _attach_existing(self) -> None:
         if self.attach_existing_callback is None:
             return
-        active = bool(
-            self.api_session_active_callback
-            and self.api_session_active_callback()
-        )
-        if (
-            not active
-            and not all((self.national_code.text().strip(), self.password.text(),
-                         self.legal_identity.text().strip(), self.otp.text().strip()))
-        ):
-            QMessageBox.warning(
-                self, "اطلاعات ورود ناقص",
-                "برای ورود تازه، مشخصات ورود و OTP را کامل کنید.",
-            )
+        credentials = self._validated_credentials()
+        if credentials is None:
             return
-        self._save_credentials()
-        self.attach_existing_callback(self._credentials())
+        self.attach_existing_callback(credentials)
 
     def _refresh_counts(self) -> None:
         if self.refresh_counts_callback is None:
             return
-        active = bool(
-            self.api_session_active_callback
-            and self.api_session_active_callback()
-        )
-        if (
-            not active
-            and not all((self.national_code.text().strip(), self.password.text(),
-                         self.legal_identity.text().strip(), self.otp.text().strip()))
-        ):
-            QMessageBox.warning(
-                self, "اطلاعات ورود ناقص",
-                "برای ورود تازه، مشخصات ورود و OTP را کامل کنید.",
-            )
+        credentials = self._validated_credentials()
+        if credentials is None:
             return
-        self._save_credentials()
-        self.refresh_counts_callback(self._credentials())
+        self.refresh_counts_callback(credentials)
 
     def _close_api_browser(self) -> None:
         if self.close_browser_callback is not None:
@@ -3029,6 +3075,34 @@ class LoginPage(QWizardPage):
             legal_identity=self.legal_identity.text().strip(),
             otp=self.otp.text().strip(),
         )
+
+    def _validated_credentials(self) -> LoginCredentials | None:
+        credentials = self._credentials()
+        missing = [
+            label
+            for label, value in (
+                ("کد ملی/شناسه ورود", credentials.national_code),
+                ("رمز عبور", credentials.password),
+                ("شناسه شخص حقوقی", credentials.legal_identity),
+            )
+            if not value.strip()
+        ]
+        session_active = bool(
+            self.api_session_active_callback
+            and self.api_session_active_callback()
+        )
+        if not credentials.otp and not session_active:
+            missing.append("رمز موقت (OTP)")
+        if missing:
+            QMessageBox.warning(
+                self,
+                "اطلاعات ورود ناقص",
+                "برای اجرای این دستور، اطلاعات کاربری مرحلهٔ اول را کامل کنید:\n"
+                + "\n".join(f"• {label}" for label in missing),
+            )
+            return None
+        self._save_credentials()
+        return credentials
 
     def _save_credentials(self) -> None:
         _save_login_settings(
@@ -3119,6 +3193,12 @@ class RecipientWizard(QWizard):
         self.preprocessing_page = PreprocessingPage()
         self.content_page = DeclarationContentPage()
         self.login_page = LoginPage()
+        self.login_page.main_layout.removeWidget(
+            self.login_page.credentials_group
+        )
+        self.files_page.main_layout.insertWidget(
+            0, self.login_page.credentials_group
+        )
         self.files_page.registration_report.review_callback = (
             self._start_petition_review
         )
@@ -3375,7 +3455,8 @@ class RecipientWizard(QWizard):
         self._finish_background_ui()
         if self._exit_requested:
             self._api_drafts = None
-            self.close()
+            if self._file_extraction_thread is None:
+                self.close()
             return
         if error is not None:
             if failed is not None:
@@ -3458,9 +3539,9 @@ class RecipientWizard(QWizard):
             QWizard.WizardButton.NextButton,
             QWizard.WizardButton.CustomButton1,
             QWizard.WizardButton.FinishButton,
-            QWizard.WizardButton.CancelButton,
         ):
             self.button(role).setEnabled(enabled)
+        self.button(QWizard.WizardButton.CancelButton).setEnabled(True)
         self.login_page.api_test_button.setEnabled(enabled)
         self.login_page.attach_existing_button.setEnabled(enabled)
         self.login_page.refresh_counts_button.setEnabled(True)
@@ -3487,7 +3568,7 @@ class RecipientWizard(QWizard):
         self.button(QWizard.WizardButton.NextButton).setEnabled(True)
         self.button(QWizard.WizardButton.CustomButton1).setEnabled(True)
         self.button(QWizard.WizardButton.FinishButton).setEnabled(False)
-        self.button(QWizard.WizardButton.CancelButton).setEnabled(False)
+        self.button(QWizard.WizardButton.CancelButton).setEnabled(True)
         self.login_page.api_test_button.setEnabled(allow_requests)
         self.login_page.attach_existing_button.setEnabled(allow_requests)
         self.login_page.refresh_counts_button.setEnabled(True)
@@ -3520,19 +3601,33 @@ class RecipientWizard(QWizard):
         )
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._background_thread is not None:
-            QMessageBox.information(
-                self,
-                "عملیات در حال اجرا",
-                "برای جلوگیری از نیمه‌کاره ماندن عملیات، تا پایان آن صبر کنید.",
-            )
+        if self._exit_requested:
+            self.content_page.persist_settings()
+            self.login_page._save_credentials()
+            super().closeEvent(event)
+            return
+        operation_active = bool(
+            self._background_thread is not None
+            or self._file_extraction_thread is not None
+        )
+        QMessageBox.warning(
+            self,
+            "هشدار خروج",
+            (
+                "پنجره بسته می‌شود. عملیات جاری پس از پایان ردیف در حال اجرا "
+                "متوقف می‌شود و سپس برنامه به‌طور کامل خاتمه می‌یابد."
+                if operation_active
+                else "برنامه بسته می‌شود و اطلاعات واردشده ذخیره خواهند شد."
+            ),
+        )
+        self._prepare_application_exit()
+        if operation_active:
+            self.hide()
             event.ignore()
             return
-        self.content_page.persist_settings()
-        self.login_page._save_credentials()
         super().closeEvent(event)
 
-    def _request_application_exit(self) -> None:
+    def _prepare_application_exit(self) -> None:
         self.content_page.persist_settings()
         self.login_page._save_credentials()
         self._exit_requested = True
@@ -3540,6 +3635,9 @@ class RecipientWizard(QWizard):
             self._api_browser_close_event.set()
         if self._registration_stop_event is not None:
             self._registration_stop_event.set()
+
+    def _request_application_exit(self) -> None:
+        self._prepare_application_exit()
         self.setEnabled(False)
         if (
             self._background_thread is None
@@ -3833,18 +3931,9 @@ class RecipientWizard(QWizard):
             code for code, matches in records_by_code.items()
             if len(matches) == 1
         )
-        credentials = self.login_page._credentials()
-        if not self._api_session_active() and not all((
-            credentials.national_code, credentials.password,
-            credentials.legal_identity, credentials.otp,
-        )):
-            QMessageBox.warning(
-                self, "اطلاعات ورود ناقص",
-                "برای نشست تازه، مشخصات ورود و OTP را در صفحهٔ آخر کامل کنید؛ "
-                "سپس بازخوانی را دوباره اجرا کنید.",
-            )
+        credentials = self.login_page._validated_credentials()
+        if credentials is None:
             return
-        self.login_page._save_credentials()
         request = {
             "kind": "refresh_recent_registrations",
             "tracking_codes": tracking_codes,
@@ -3993,9 +4082,12 @@ class RecipientWizard(QWizard):
         unmatched = int(payload.get("unmatched") or 0)
         detail_failed = int(payload.get("detail_failed") or 0)
         period = str(payload.get("period") or "month_1")
-        period_label = _RECENT_REGISTRATION_PERIOD_LABELS.get(
-            period, f"{int(payload.get('months') or 1)} ماه"
-        )
+        period_label = _RECENT_REGISTRATION_PERIOD_LABELS.get(period)
+        if period_label is None:
+            try:
+                period_label = f"{int(payload.get('months') or 1)} ماه"
+            except (TypeError, ValueError):
+                period_label = "بازهٔ انتخاب‌شده"
         incomplete = detail_failed > 0
         self.login_page.append_output(
             f"بازخوانی بازهٔ {period_label} "
@@ -4031,18 +4123,9 @@ class RecipientWizard(QWizard):
                 "این سابقه کد رهگیری قطعی برای بررسی در ثنا ندارد.",
             )
             return
-        credentials = self.login_page._credentials()
-        if not self._api_session_active() and not all((
-            credentials.national_code, credentials.password,
-            credentials.legal_identity, credentials.otp,
-        )):
-            QMessageBox.warning(
-                self, "اطلاعات ورود ناقص",
-                "برای نشست تازه، مشخصات ورود و OTP را در صفحهٔ آخر کامل کنید؛ "
-                "سپس همین ردیف را دوباره بررسی کنید.",
-            )
+        credentials = self.login_page._validated_credentials()
+        if credentials is None:
             return
-        self.login_page._save_credentials()
         self._petition_review_records[tracking_code] = dict(record)
         if self._api_request_queue is not None:
             if (
@@ -4722,6 +4805,9 @@ class RecipientWizard(QWizard):
             self.files_page.registration_report.refresh()
             return
         if page_id == self.login_page_id:
+            self.login_page.output_tabs.setCurrentWidget(
+                self.login_page.status_table
+            )
             if self._api_session_active() or self._api_browser_ready:
                 return
             try:
@@ -4885,7 +4971,8 @@ class RecipientWizard(QWizard):
             self._file_extraction_dialog.deleteLater()
             self._file_extraction_dialog = None
         if self._exit_requested:
-            self.close()
+            if self._background_thread is None:
+                self.close()
             return
         if error is not None:
             if failed is not None:

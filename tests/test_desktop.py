@@ -12,8 +12,8 @@ from tempfile import TemporaryDirectory
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtCore import QSize, Qt, QUrl
+from PySide6.QtGui import QCloseEvent, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QTableWidgetItem,
     QTableWidgetSelectionRange,
     QWizard,
 )
@@ -293,6 +294,46 @@ class RecipientWizardTests(unittest.TestCase):
             report.table.item(1, 0).text(), "1405/07/24 08:05:06"
         )
 
+    def test_registration_history_action_copies_code_and_opens_sana(self) -> None:
+        tracking_code = "1" * 16
+        with (
+            patch(
+                "sana_declaration_uploader.desktop.registration_history",
+                return_value=({"tracking_code": tracking_code},),
+            ),
+            patch(
+                "sana_declaration_uploader.desktop.QDesktopServices.openUrl",
+                return_value=True,
+            ) as open_url,
+        ):
+            report = RegistrationHistoryWidget()
+            action_column = report.HEADERS.index("نمایش در ثنا")
+            report.table.cellWidget(0, action_column).click()
+
+        self.assertEqual(QApplication.clipboard().text(), tracking_code)
+        open_url.assert_called_once_with(
+            QUrl("https://person.adliran.ir/LegalPerson/SetPetitions")
+        )
+
+    def test_registration_history_has_one_click_tracking_code_copy(self) -> None:
+        tracking_code = "2" * 16
+        with patch(
+            "sana_declaration_uploader.desktop.registration_history",
+            return_value=({"tracking_code": tracking_code},),
+        ):
+            report = RegistrationHistoryWidget()
+
+        copy_column = report.HEADERS.index("کپی کد رهگیری")
+        copy_button = report.table.cellWidget(0, copy_column)
+        self.assertEqual(copy_button.text(), "کپی")
+        copy_button.click()
+
+        self.assertEqual(QApplication.clipboard().text(), tracking_code)
+        self.assertEqual(
+            report.message.text(),
+            "کد رهگیری این ردیف در کلیپ‌بورد کپی شد.",
+        )
+
     def test_completed_operation_can_show_refreshed_history(self) -> None:
         with TemporaryDirectory() as directory:
             source = Path(directory)
@@ -339,6 +380,36 @@ class RecipientWizardTests(unittest.TestCase):
             self.assertEqual(
                 callback.call_args.args[0]["tracking_code"], "T-REVIEW"
             )
+
+    def test_history_row_double_click_runs_sana_review(self) -> None:
+        with TemporaryDirectory() as directory:
+            source = Path(directory)
+            for name, tracking_code in (
+                ("first.docx", "T-FIRST"),
+                ("second.docx", "T-DOUBLE-CLICK"),
+            ):
+                save_verified_result(
+                    DeclarationDraft(source, {}, source_path=source / name),
+                    UploadResult("success", tracking_code),
+                )
+            report = RecipientWizard().files_page.registration_report
+            callback = Mock()
+            report.review_callback = callback
+            tracking_column = report.HEADERS.index("کد رهگیری")
+            target_row = next(
+                row for row in range(report.table.rowCount())
+                if report.table.item(row, tracking_column).text()
+                == "T-DOUBLE-CLICK"
+            )
+            other_row = 1 - target_row
+            report.table.selectRow(other_row)
+
+            report.table.itemDoubleClicked.emit(report.table.item(target_row, 0))
+
+        callback.assert_called_once()
+        self.assertEqual(
+            callback.call_args.args[0]["tracking_code"], "T-DOUBLE-CLICK"
+        )
 
     def test_history_recent_refresh_button_calls_read_only_callback(self) -> None:
         report = RecipientWizard().files_page.registration_report
@@ -432,6 +503,28 @@ class RecipientWizardTests(unittest.TestCase):
                 for row in range(report.table.rowCount())
             }
             self.assertIn("دریافت‌شده از ثنا", source_labels)
+
+    def test_recent_refresh_displays_string_period_labels_without_conversion(self) -> None:
+        wizard = RecipientWizard()
+        for period, label in (("today", "امروز"), ("week_1", "یک هفته")):
+            payload = {
+                "period": period,
+                "months": period,
+                "received": 0,
+                "checked": 0,
+                "matched": 0,
+                "unmatched": 0,
+                "detail_failed": 0,
+                "petitions": {},
+                "registrations": {},
+            }
+            with self.subTest(period=period), patch.object(
+                QMessageBox, "information"
+            ) as information:
+                wizard._recent_registration_refresh_received(payload)
+
+            information.assert_called_once()
+            self.assertIn(f"بازه: {label}", information.call_args.args[2])
 
     def test_registration_date_display_accepts_observed_sana_jalali_format(self) -> None:
         self.assertEqual(
@@ -528,6 +621,9 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertFalse(
             wizard.button(QWizard.WizardButton.CustomButton1).isEnabled()
         )
+        self.assertTrue(
+            wizard.button(QWizard.WizardButton.CancelButton).isEnabled()
+        )
 
         wizard._api_browser_ready = True
         wizard._set_api_session_controls_enabled()
@@ -540,6 +636,9 @@ class RecipientWizardTests(unittest.TestCase):
         )
         self.assertTrue(
             wizard.button(QWizard.WizardButton.CustomButton1).isEnabled()
+        )
+        self.assertTrue(
+            wizard.button(QWizard.WizardButton.CancelButton).isEnabled()
         )
 
     def test_api_failure_closes_session_and_restores_fetch_buttons(self) -> None:
@@ -596,9 +695,12 @@ class RecipientWizardTests(unittest.TestCase):
 
     def test_petition_review_explains_record_specific_http_500(self) -> None:
         wizard = RecipientWizard()
+        wizard.login_page.national_code.setText("national")
+        wizard.login_page.password.setText("password")
+        wizard.login_page.legal_identity.setText("identity")
+        wizard.login_page.api_session_active_callback = lambda: True
         record = {"tracking_code": "2" * 16}
         with (
-            patch.object(wizard, "_api_session_active", return_value=True),
             patch.object(wizard, "_start_background") as start_background,
         ):
             wizard._start_petition_review(record)
@@ -747,6 +849,27 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertGreater(back_button.geometry().x(), next_button.geometry().x())
         wizard.close()
 
+    def test_login_fields_are_displayed_on_the_first_page(self) -> None:
+        wizard = RecipientWizard()
+        group = wizard.login_page.credentials_group
+        wizard.show()
+        self.app.processEvents()
+
+        self.assertIs(group.parentWidget(), wizard.files_page)
+        self.assertEqual(wizard.files_page.main_layout.indexOf(group), 0)
+        self.assertEqual(wizard.login_page.main_layout.indexOf(group), -1)
+        self.assertTrue(group.isVisible())
+        self.assertTrue(all(
+            wizard.files_page.isAncestorOf(field) and field.isVisible()
+            for field in (
+                wizard.login_page.national_code,
+                wizard.login_page.password,
+                wizard.login_page.legal_identity,
+                wizard.login_page.otp,
+            )
+        ))
+        wizard.close()
+
     def test_home_navigation_button_returns_to_first_page(self) -> None:
         wizard = RecipientWizard()
         wizard.setStartId(wizard.content_page_id)
@@ -872,7 +995,8 @@ class RecipientWizardTests(unittest.TestCase):
         )
 
     def test_light_form_fields_use_explicit_readable_text_colors(self) -> None:
-        stylesheet = RecipientWizard().styleSheet()
+        wizard = RecipientWizard()
+        stylesheet = wizard.styleSheet()
 
         field_style = stylesheet.split(
             "QLineEdit, QTextEdit, QComboBox {", 1
@@ -881,6 +1005,16 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertIn("color: #1F2937", field_style)
         self.assertIn("selection-background-color: #B9D7EE", field_style)
         self.assertIn("selection-color: #102F49", field_style)
+
+        table_style = stylesheet.split(
+            "QListWidget, QTableWidget {", 1
+        )[1].split("}", 1)[0]
+        self.assertIn("background-color: #FFFFFF", table_style)
+        self.assertIn("color: #1F2937", table_style)
+        self.assertEqual(
+            wizard.files_page.findChildren(QLabel, "FieldLabel")[0].text(),
+            "<b>گزارش اظهارنامه‌های ثبت‌شده</b>",
+        )
 
     def test_last_page_has_read_only_copyable_python_output(self) -> None:
         wizard = RecipientWizard()
@@ -1007,7 +1141,8 @@ class RecipientWizardTests(unittest.TestCase):
             True,
         )
 
-        page._copy_selected_status_rows()
+        with patch.object(QMessageBox, "information") as information:
+            page._copy_selected_status_rows()
 
         mime_data = QApplication.clipboard().mimeData()
         lines = mime_data.text().splitlines()
@@ -1025,6 +1160,23 @@ class RecipientWizardTests(unittest.TestCase):
             page.copy_status_shortcut.context(),
             Qt.ShortcutContext.WidgetWithChildrenShortcut,
         )
+        information.assert_called_once()
+        self.assertIn("2 ردیف کپی شد", information.call_args.args[2])
+        self.assertIn("Word یا Excel", information.call_args.args[2])
+        self.assertEqual(page.status_message.text(), information.call_args.args[2])
+
+    def test_last_page_shows_queue_feedback_in_ghost_message(self) -> None:
+        page = RecipientWizard().login_page
+        page.set_operation_drafts((), reset=True)
+
+        self.assertEqual(page.status_message.objectName(), "GhostMessage")
+        self.assertEqual(page.status_message.text(), "0 اظهارنامه در صف نمایش داده شد.")
+
+    def test_sana_fetch_buttons_have_clear_names(self) -> None:
+        report = RecipientWizard().files_page.registration_report
+
+        self.assertEqual(report.recent_refresh_button.text(), "واکشی لیست از ثنا")
+        self.assertEqual(report.review_button.text(), "واکشی یک ردیف از ثنا")
 
     def test_refreshing_existing_status_row_does_not_reinsert_items(self) -> None:
         page = RecipientWizard().login_page
@@ -1143,6 +1295,11 @@ class RecipientWizardTests(unittest.TestCase):
             },
             source_path=Path("input.docx"),
         )
+        wizard.login_page.status_table.insertRow(0)
+        wizard.login_page.status_table.setItem(0, 0, QTableWidgetItem("قدیمی"))
+        wizard.login_page.output_tabs.setCurrentWidget(
+            wizard.login_page.registration_report
+        )
 
         with (
             patch(
@@ -1162,6 +1319,7 @@ class RecipientWizardTests(unittest.TestCase):
             wizard._page_changed(wizard.login_page_id)
 
         page = wizard.login_page
+        self.assertIs(page.output_tabs.currentWidget(), page.status_table)
         self.assertEqual(page.status_table.rowCount(), 1)
         self.assertEqual(
             page.status_table.item(
@@ -1463,9 +1621,8 @@ class RecipientWizardTests(unittest.TestCase):
         )
         wizard.close()
 
-    def test_last_page_places_all_credential_fields_on_one_row(self) -> None:
+    def test_first_page_places_all_credential_fields_on_one_row(self) -> None:
         wizard = RecipientWizard()
-        wizard.setStartId(wizard.login_page_id)
         wizard.show()
         self.app.processEvents()
 
@@ -2278,6 +2435,55 @@ class RecipientWizardTests(unittest.TestCase):
 
         callback.assert_not_called()
         warning.assert_called_once()
+        self.assertIn("اطلاعات کاربری مرحلهٔ اول", warning.call_args.args[2])
+        self.assertIn("کد ملی/شناسه ورود", warning.call_args.args[2])
+        self.assertIn("رمز موقت (OTP)", warning.call_args.args[2])
+
+    def test_all_login_actions_warn_before_running_with_empty_credentials(self) -> None:
+        page = RecipientWizard().login_page
+        actions = (
+            (page.api_test_button, "api_test_callback"),
+            (page.attach_existing_button, "attach_existing_callback"),
+            (page.refresh_counts_button, "refresh_counts_callback"),
+        )
+        for field in (
+            page.national_code, page.password, page.legal_identity, page.otp
+        ):
+            field.clear()
+
+        for button, callback_name in actions:
+            with self.subTest(button=button.text()):
+                callback = Mock()
+                setattr(page, callback_name, callback)
+                with patch.object(QMessageBox, "warning") as warning:
+                    button.click()
+
+                callback.assert_not_called()
+                warning.assert_called_once()
+                self.assertIn(
+                    "اطلاعات کاربری مرحلهٔ اول", warning.call_args.args[2]
+                )
+
+    def test_first_page_sana_refresh_warns_with_empty_credentials(self) -> None:
+        wizard = RecipientWizard()
+        for field in (
+            wizard.login_page.national_code,
+            wizard.login_page.password,
+            wizard.login_page.legal_identity,
+            wizard.login_page.otp,
+        ):
+            field.clear()
+
+        with (
+            patch("sana_declaration_uploader.desktop.registration_history", return_value=[]),
+            patch.object(QMessageBox, "warning") as warning,
+            patch.object(wizard, "_start_background") as start_background,
+        ):
+            wizard.files_page.registration_report.recent_refresh_button.click()
+
+        start_background.assert_not_called()
+        warning.assert_called_once()
+        self.assertIn("اطلاعات کاربری مرحلهٔ اول", warning.call_args.args[2])
 
     def test_api_test_button_calls_single_item_callback(self) -> None:
         wizard = RecipientWizard()
@@ -2630,6 +2836,48 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertTrue(close_event.is_set())
         self.assertIs(wizard._api_browser_close_event, close_event)
         self.assertFalse(wizard.login_page.close_browser_button.isEnabled())
+
+    def test_window_close_warns_but_allows_application_to_exit(self) -> None:
+        wizard = RecipientWizard()
+        event = QCloseEvent()
+        with (
+            patch.object(QMessageBox, "warning") as warning,
+            patch.object(wizard.content_page, "persist_settings") as persist,
+            patch.object(wizard.login_page, "_save_credentials") as save,
+        ):
+            wizard.closeEvent(event)
+
+        warning.assert_called_once()
+        self.assertEqual(warning.call_args.args[1], "هشدار خروج")
+        self.assertTrue(event.isAccepted())
+        self.assertTrue(wizard._exit_requested)
+        persist.assert_called_once_with()
+        save.assert_called_once_with()
+
+    def test_window_close_hides_and_finishes_active_row_before_exit(self) -> None:
+        wizard = RecipientWizard()
+        wizard.show()
+        close_event = Event()
+        stop_event = Event()
+        wizard._api_browser_close_event = close_event
+        wizard._registration_stop_event = stop_event
+        wizard._background_thread = object()
+        event = QCloseEvent()
+        with (
+            patch.object(QMessageBox, "warning") as warning,
+            patch.object(wizard.content_page, "persist_settings"),
+            patch.object(wizard.login_page, "_save_credentials"),
+        ):
+            wizard.closeEvent(event)
+
+        warning.assert_called_once()
+        self.assertFalse(event.isAccepted())
+        self.assertFalse(wizard.isVisible())
+        self.assertTrue(wizard._exit_requested)
+        self.assertTrue(close_event.is_set())
+        self.assertTrue(stop_event.is_set())
+        wizard._background_thread = None
+        wizard.close()
 
     def test_exit_button_closes_browser_and_application_without_message(self) -> None:
         wizard = RecipientWizard()
