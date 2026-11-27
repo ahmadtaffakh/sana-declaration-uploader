@@ -175,14 +175,14 @@ def login_self_service(
     try:
         otp.wait_for(state="visible", timeout=timeout_ms)
     except Exception as exc:
-        raise LiveBrowserError(_login_failure_code(page)) from exc
+        raise LiveBrowserError(_login_failure_from_exception(page, exc)) from exc
     otp.fill(credentials["otpPassowrd"])
     page.locator("#frmCheckOTP button").click()
 
     try:
         page.locator("#menu4Container").wait_for(state="visible", timeout=timeout_ms)
     except Exception as exc:
-        raise LiveBrowserError(_login_failure_code(page)) from exc
+        raise LiveBrowserError(_login_failure_from_exception(page, exc)) from exc
 
 
 def run_login_check(
@@ -1240,6 +1240,12 @@ def _close_success_dialog(page: object, timeout_ms: int) -> None:
         raise LiveBrowserError("site_operation_rejected")
     dialog.locator("button.confirm").click()
     dialog.wait_for(state="hidden", timeout=timeout_ms)
+
+
+def _login_failure_from_exception(page: object, exc: Exception) -> str:
+    if type(exc).__name__ == "TargetClosedError":
+        return "login_browser_closed"
+    return _login_failure_code(page)
 
 
 def _login_failure_code(page: object) -> str:

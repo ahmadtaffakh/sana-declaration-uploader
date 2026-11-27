@@ -19,6 +19,7 @@ from sana_declaration_uploader.live_browser import (
     ReusableLoginSession,
     _SELECT_RECIPIENT_LOOKUPS,
     _hold_browser_for_error_inspection,
+    _login_failure_from_exception,
     _wait_for_transition,
     extract_tracking_code,
     login_self_service,
@@ -130,6 +131,14 @@ class _Page:
 
 
 class LiveBrowserLoginTests(unittest.TestCase):
+    def test_closed_login_page_is_not_reported_as_an_ambiguous_response(self):
+        target_closed = type("TargetClosedError", (Exception,), {})()
+
+        self.assertEqual(
+            _login_failure_from_exception(Mock(), target_closed),
+            "login_browser_closed",
+        )
+
     def test_login_uses_observed_two_step_flow_once(self):
         page = _Page()
         credentials = {

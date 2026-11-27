@@ -16,6 +16,68 @@ from sana_declaration_uploader.petition_api import SetPetitionDataResult
 
 
 class DirectSetPetitionDataFlowTests(unittest.TestCase):
+    def test_queued_open_petitions_uses_the_authenticated_playwright_page(self):
+        page = Mock()
+        page.locator.return_value.is_visible.return_value = True
+        context = Mock()
+        context.new_page.return_value = page
+        browser = Mock()
+        browser.new_context.return_value = context
+        playwright = Mock()
+        playwright.chromium.launch.return_value = browser
+        close_event = Event()
+        requests = Mock()
+        credentials = LoginCredentials("n", "p", "l", "o")
+        queued = iter(({"kind": "open_petitions", "credentials": credentials}, None))
+
+        def next_request(*, timeout):
+            request = next(queued)
+            if request is None:
+                close_event.set()
+            return request
+
+        requests.get.side_effect = next_request
+
+        sync_context = Mock()
+        sync_context.__enter__ = Mock(return_value=playwright)
+        sync_context.__exit__ = Mock(return_value=False)
+        with (
+            patch.object(api_test_flow, "sync_playwright", create=True),
+            patch.dict(
+                sys.modules,
+                {
+                    "playwright": ModuleType("playwright"),
+                    "playwright.sync_api": SimpleNamespace(
+                        sync_playwright=Mock(return_value=sync_context)
+                    ),
+                },
+            ),
+            patch.object(api_test_flow, "login_self_service"),
+        ):
+            api_test_flow.run_live_setpetitiondata_batch(
+                (), credentials, lambda: True, {}, Path("request.txt"),
+                lookup_dir=Path("lookups"),
+                pending_requests=requests,
+                close_browser_event=close_event,
+                open_petitions=True,
+            )
+
+        self.assertEqual(
+            page.goto.call_args_list,
+            [
+                call(
+                    api_test_flow.SANA_PETITIONS_URL,
+                    wait_until="domcontentloaded",
+                    timeout=60_000,
+                ),
+                call(
+                    api_test_flow.SANA_PETITIONS_URL,
+                    wait_until="domcontentloaded",
+                    timeout=60_000,
+                ),
+            ],
+        )
+
     def test_today_refresh_uses_portal_today_for_both_boundaries(self):
         callback = Mock()
         with patch.object(

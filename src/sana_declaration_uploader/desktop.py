@@ -67,12 +67,14 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWizard,
     QWizardPage,
     QWidget,
 )
 
+from . import __version__
 from .extraction import (
     extract_address_details,
     extract_recipients,
@@ -148,9 +150,6 @@ _RECENT_REGISTRATION_PERIODS = (
     ("month_3", "سه ماه"),
 )
 _RECENT_REGISTRATION_PERIOD_LABELS = dict(_RECENT_REGISTRATION_PERIODS)
-_SANA_PETITIONS_URL = "https://person.adliran.ir/LegalPerson/Index"
-
-
 def _saved_attachment_count(
     saved: dict[str, object] | None,
 ) -> tuple[int, str] | None:
@@ -318,6 +317,16 @@ QPushButton#TableIconButton {
     background-color: transparent;
 }
 QPushButton#TableIconButton:hover { background-color: #EAF2F8; }
+QPushButton#HistoryIconButton {
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+    padding: 0;
+    border: 0;
+    background-color: transparent;
+}
+QPushButton#HistoryIconButton:hover { background-color: #DCEAF5; }
 QPushButton:disabled {
     background-color: #EEF1F4;
     border-color: #D7DEE5;
@@ -1010,10 +1019,15 @@ def _petition_review_summary(petition: dict[str, object]) -> str:
         ("تعداد ضمائم", petition.get("JSSPetitionDocumentCount")),
         ("شرح", petition.get("Description")),
     )
-    return "\n".join(
-        f"{label}: {value}" for label, value in rows
-        if value is not None and str(value).strip()
-    )
+    summary = []
+    for label, value in rows:
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if len(text) > 500:
+            text = text[:500].rstrip() + "…"
+        summary.append(f"{label}: {text}")
+    return "\n".join(summary)
 
 
 def _backfill_missing_registration_history() -> None:
@@ -1081,6 +1095,7 @@ class RegistrationHistoryWidget(QWidget):
         super().__init__()
         self.review_callback: Callable[[dict[str, object]], None] | None = None
         self.recent_refresh_callback: Callable[[int], None] | None = None
+        self.open_callback: Callable[[str], None] | None = None
         self.search = QLineEdit()
         self.search.setPlaceholderText(
             "جستجو در شماره اظهارنامه مرتبط، کد ملی، نام، نام خانوادگی، "
@@ -1106,6 +1121,26 @@ class RegistrationHistoryWidget(QWidget):
         sana_column = self.HEADERS.index("نمایش در ثنا")
         header.moveSection(header.visualIndex(copy_column), 0)
         header.moveSection(header.visualIndex(sana_column), 1)
+        for column, tooltip in (
+            (copy_column, "کپی کد رهگیری"),
+            (sana_column, "نمایش در ثنا"),
+        ):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            header.resizeSection(column, 30)
+            header_item = self.table.horizontalHeaderItem(column)
+            header_item.setText("")
+            header_item.setToolTip(tooltip)
+        copy_pixmap = QPixmap(16, 16)
+        copy_pixmap.fill(Qt.GlobalColor.transparent)
+        copy_painter = QPainter(copy_pixmap)
+        copy_painter.setPen(QPen(QColor("#1769AA"), 2))
+        copy_painter.drawRect(2, 5, 9, 9)
+        copy_painter.drawRect(5, 2, 9, 9)
+        copy_painter.end()
+        self._copy_tracking_icon = QIcon(copy_pixmap)
+        self._open_sana_icon = self.style().standardIcon(
+            QStyle.StandardPixmap.SP_DialogOpenButton
+        )
         self.table.setMinimumHeight(210)
         self.review_button = QPushButton("واکشی یک ردیف از ثنا")
         self.review_button.setObjectName("SecondaryButton")
@@ -1152,9 +1187,10 @@ class RegistrationHistoryWidget(QWidget):
         self.recent_refresh_button.clicked.connect(self._refresh_recent)
         self.refresh()
 
-    def refresh(self) -> None:
+    def refresh(self, *, backfill: bool = True) -> None:
         try:
-            _backfill_missing_registration_history()
+            if backfill:
+                _backfill_missing_registration_history()
             rows = registration_history()
         except ResultPersistenceError as exc:
             self.table.setRowCount(0)
@@ -1192,29 +1228,28 @@ class RegistrationHistoryWidget(QWidget):
             tracking_code = str(record.get("tracking_code") or "").strip()
             copy_column = self.HEADERS.index("کپی کد رهگیری")
             self.table.setItem(row, copy_column, QTableWidgetItem())
-            copy_button = QPushButton("کپی")
-            copy_button.setObjectName("TableIconButton")
-            copy_button.setIcon(
-                self.style().standardIcon(QStyle.StandardPixmap.SP_DialogSaveButton)
-            )
+            copy_button = QPushButton()
+            copy_button.setObjectName("HistoryIconButton")
+            copy_button.setFixedSize(22, 22)
+            copy_button.setIcon(self._copy_tracking_icon)
+            copy_button.setIconSize(QSize(16, 16))
             copy_button.setToolTip("کپی کد رهگیری همین ردیف")
             copy_button.setAccessibleName(
                 f"کپی کد رهگیری {tracking_code}"
             )
             copy_button.setEnabled(bool(tracking_code))
             copy_button.clicked.connect(
-                lambda checked=False, code=tracking_code: self._copy_tracking_code(
-                    code
-                )
+                lambda checked=False, code=tracking_code, button=copy_button:
+                self._copy_tracking_code(code, button)
             )
             self.table.setCellWidget(row, copy_column, copy_button)
             action_column = self.HEADERS.index("نمایش در ثنا")
             self.table.setItem(row, action_column, QTableWidgetItem())
             open_button = QPushButton()
-            open_button.setObjectName("TableIconButton")
-            open_button.setIcon(
-                self.style().standardIcon(QStyle.StandardPixmap.SP_DialogOpenButton)
-            )
+            open_button.setObjectName("HistoryIconButton")
+            open_button.setFixedSize(22, 22)
+            open_button.setIcon(self._open_sana_icon)
+            open_button.setIconSize(QSize(16, 16))
             open_button.setToolTip(
                 "کد رهگیری این ردیف در کلیپ‌بورد کپی و صفحهٔ اظهارنامه‌های ثنا باز می‌شود."
             )
@@ -1231,22 +1266,32 @@ class RegistrationHistoryWidget(QWidget):
         self.message.setText(f"تعداد سوابق ثبت‌شده: {len(rows)}")
         self._apply_filter(self.search.text())
 
-    def _copy_tracking_code(self, tracking_code: str) -> None:
+    def _copy_tracking_code(
+        self, tracking_code: str, anchor: QWidget | None = None
+    ) -> None:
         if not tracking_code:
             return
         QApplication.clipboard().setText(tracking_code)
         self.message.setText("کد رهگیری این ردیف در کلیپ‌بورد کپی شد.")
+        if anchor is not None:
+            QToolTip.showText(
+                anchor.mapToGlobal(anchor.rect().bottomLeft()),
+                "کد رهگیری کپی شد",
+                anchor,
+                anchor.rect(),
+                1800,
+            )
 
     def _open_in_sana(self, tracking_code: str) -> None:
         if not tracking_code:
             return
         QApplication.clipboard().setText(tracking_code)
-        if not QDesktopServices.openUrl(QUrl(_SANA_PETITIONS_URL)):
-            QMessageBox.warning(
-                self,
-                "بازکردن ثنا ممکن نشد",
-                "کد رهگیری کپی شد، اما مرورگر برای بازکردن سامانهٔ ثنا در دسترس نبود.",
+        if self.open_callback is None:
+            self.message.setText(
+                "کد رهگیری کپی شد، اما نشست ثنای برنامه در دسترس نیست."
             )
+            return
+        self.open_callback(tracking_code)
 
     def _apply_filter(self, text: str) -> None:
         query = _normalized_report_search(text)
@@ -1310,12 +1355,12 @@ class FileSelectionPage(QWizardPage):
         super().__init__()
         self.setTitle("<b>مرحله ۱ از ۵ — انتخاب اسناد و فایل‌های منبع</b>")
         self.setSubTitle(
-            "فایل‌های Word، PDF متنی یا متن ساده را اضافه کنید؛ در این مرحله "
-            "هیچ اطلاعاتی در سامانه ثنا ثبت نمی‌شود."
+            "فایل‌های Word، PDF متنی یا TXT را اضافه کنید؛ در این مرحله چیزی در ثنا ثبت نمی‌شود."
         )
         self.setAcceptDrops(True)
         self._last_source_directory = _load_last_source_directory()
         self.registration_report = RegistrationHistoryWidget()
+        self.registration_report.table.setMinimumHeight(100)
 
         self.file_list = QListWidget()
         palette = self.file_list.palette()
@@ -1367,23 +1412,24 @@ class FileSelectionPage(QWizardPage):
         buttons.addStretch()
 
         self.main_layout = QVBoxLayout(self)
+        self.main_layout.setContentsMargins(6, 6, 6, 6)
+        self.main_layout.setSpacing(6)
         history_label = QLabel("<b>گزارش اظهارنامه‌های ثبت‌شده</b>")
         history_label.setObjectName("FieldLabel")
         self.main_layout.addWidget(history_label)
         self.main_layout.addWidget(self.registration_report)
-        guidance = QLabel(
+        file_guidance = (
             "راهنما: فایل یا فایل‌های مربوط به یک پرونده را هم‌زمان اضافه کنید. "
             "برنامه مشخصات اشخاص، نقش آنها و شماره‌های مرتبط را استخراج می‌کند. "
             "در مرحله بعد فرصت دارید همه مقادیر را قبل از ادامه بررسی و اصلاح کنید."
         )
-        guidance.setObjectName("Guidance")
-        guidance.setWordWrap(True)
-        self.main_layout.addWidget(guidance)
-        files_label = QLabel(
-            "فایل‌ها را اینجا رها کنید یا با دکمه زیر انتخاب کنید:"
+        self.files_label = QLabel(
+            "فایل‌ها را اینجا رها کنید یا با دکمه زیر انتخاب کنید (راهنما):"
         )
-        files_label.setObjectName("FieldLabel")
-        self.main_layout.addWidget(files_label)
+        self.files_label.setObjectName("FieldLabel")
+        self.files_label.setToolTip(file_guidance)
+        self.files_label.setAccessibleDescription(file_guidance)
+        self.main_layout.addWidget(self.files_label)
         self.main_layout.addWidget(self.file_list)
         self.main_layout.addWidget(self.file_count_label)
         self.main_layout.addLayout(buttons)
@@ -2682,8 +2728,12 @@ class LoginPage(QWizardPage):
         )
         self.remember_credentials.setChecked(True)
         self.remember_credentials.setToolTip(
-            "روشن: همهٔ اطلاعات ورود به‌صورت خوانا روی همین دستگاه ذخیره می‌شوند.\n"
-            "خاموش: اطلاعات ذخیره‌شده پاک می‌شوند. در رایانهٔ مشترک خاموشش کنید."
+            "هشدار امنیتی: با روشن بودن این گزینه، همهٔ مشخصات ورود شامل رمز عبور "
+            "و OTP به‌صورت خوانا در فایل JSON همین دستگاه ذخیره می‌شوند. OTP ممکن است "
+            "در ورود بعدی منقضی شده باشد. با خاموش‌کردن گزینه، فایل ذخیره‌شده پاک می‌شود."
+        )
+        self.remember_credentials.setAccessibleDescription(
+            self.remember_credentials.toolTip()
         )
 
         self.credentials_group = QGroupBox("مشخصات ورود")
@@ -2707,15 +2757,6 @@ class LoginPage(QWizardPage):
             credentials_row.addWidget(field_widget, 1)
         credentials_layout.addLayout(credentials_row)
         credentials_layout.addWidget(self.remember_credentials)
-
-        guidance = QLabel(
-            "هشدار امنیتی: با روشن بودن تیک، همهٔ مقادیر این صفحه به‌صورت خوانا "
-            "در فایل JSON همین دستگاه ذخیره می‌شوند. OTP ممکن است در ورود بعدی "
-            "منقضی شده باشد. با برداشتن تیک، فایل ذخیره‌شده حذف می‌شود."
-        )
-        guidance.setObjectName("Guidance")
-        guidance.setWordWrap(True)
-        credentials_layout.addWidget(guidance)
 
         self.api_test_button = QPushButton(
             "ثبت اظهارنامه، افزودن پیوست و امضای شخص"
@@ -3247,7 +3288,7 @@ class RecipientWizard(QWizard):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("دستیار ثبت اظهارنامه ثنا")
+        self.setWindowTitle(f"دستیار ثبت اظهارنامه ثنا — نسخه {__version__}")
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)
         self.setStyleSheet(_ORGANIZATIONAL_STYLE)
@@ -3274,6 +3315,12 @@ class RecipientWizard(QWizard):
         )
         self.login_page.registration_report.recent_refresh_callback = (
             self._start_recent_registration_refresh
+        )
+        self.files_page.registration_report.open_callback = (
+            self._open_registration_in_sana
+        )
+        self.login_page.registration_report.open_callback = (
+            self._open_registration_in_sana
         )
         self._api_browser_close_event: Event | None = None
         self._api_browser_ready = False
@@ -3330,8 +3377,8 @@ class RecipientWizard(QWizard):
         self.setButtonLayout([
             QWizard.WizardButton.BackButton,
             QWizard.WizardButton.NextButton,
-            QWizard.WizardButton.CustomButton1,
             QWizard.WizardButton.Stretch,
+            QWizard.WizardButton.CustomButton1,
             QWizard.WizardButton.CancelButton,
         ])
         self.setButtonText(QWizard.WizardButton.BackButton, "→")
@@ -4273,6 +4320,81 @@ class RecipientWizard(QWizard):
             lambda message: report(message, level="progress"),
         )
 
+    def _open_registration_in_sana(self, tracking_code: str) -> None:
+        credentials = self.login_page._validated_credentials()
+        if credentials is None:
+            return
+        if self._api_request_queue is not None:
+            if (
+                self._api_browser_close_event is None
+                or self._api_browser_close_event.is_set()
+            ):
+                QMessageBox.information(
+                    self,
+                    "نشست در حال بسته‌شدن",
+                    "پس از بسته‌شدن مرورگر، نمایش در ثنا را دوباره بزنید.",
+                )
+                return
+            self._api_browser_ready = False
+            self._set_background_controls_enabled(False)
+            self._api_request_queue.put({
+                "kind": "open_petitions",
+                "credentials": credentials,
+            })
+            self.login_page.append_output(
+                "نمایش فهرست اظهارنامه‌ها به نشست فعلی ثنا صف شد؛ "
+                "کد رهگیری در کلیپ‌بورد است.",
+                level="system",
+            )
+            return
+
+        self.login_page.start_log()
+        close_browser_event = Event()
+        request_queue: Queue = Queue()
+        self._api_browser_close_event = close_browser_event
+        self._api_request_queue = request_queue
+        self._api_browser_ready = False
+        report = self.login_page.append_output
+        report(
+            "ورود به ثنا برای نمایش فهرست اظهارنامه‌ها آغاز شد؛ "
+            "کد رهگیری در کلیپ‌بورد است.",
+            level="system",
+        )
+
+        def task(progress: Callable[[str], None]) -> object:
+            def reauth_credentials_provider(
+                current: LoginCredentials,
+            ) -> LoginCredentials | None:
+                response: Queue = Queue(maxsize=1)
+                self.otp_requested.emit(response)
+                otp = response.get()
+                return replace(current, otp=otp) if otp else None
+
+            return run_live_setpetitiondata_batch(
+                (), credentials, lambda: True, {},
+                _setpetitiondata_request_text_path(),
+                lookup_dir=self._lookup_dir,
+                progress=progress,
+                pending_requests=request_queue,
+                reauth_credentials_provider=reauth_credentials_provider,
+                close_browser_event=close_browser_event,
+                open_petitions=True,
+            )
+
+        def succeeded(_result: object) -> None:
+            report("نشست نمایش اظهارنامه‌های ثنا بسته شد.", level="success")
+
+        def failed(exc: Exception, details: str) -> None:
+            report(f"نمایش اظهارنامه‌ها در ثنا متوقف شد: {exc}", level="error")
+            report(details, level="debug")
+            QMessageBox.warning(self, "نمایش در ثنا ناموفق", str(exc))
+
+        self._start_background(
+            "در حال ورود به ثنا...",
+            task, succeeded, failed,
+            lambda message: report(message, level="progress"),
+        )
+
     def _emit_petition_review(
         self, code: str, petition: dict[str, object]
     ) -> None:
@@ -4330,8 +4452,8 @@ class RecipientWizard(QWizard):
                 f"اطلاعات ثنا دریافت شد اما ذخیره در گزارش ممکن نشد: {exc}",
             )
         else:
-            self.files_page.registration_report.refresh()
-            self.login_page.registration_report.refresh()
+            self.files_page.registration_report.refresh(backfill=False)
+            self.login_page.registration_report.refresh(backfill=False)
 
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Information)
@@ -4342,10 +4464,9 @@ class RecipientWizard(QWizard):
                "\nفیلد خالیِ قابل‌تکمیلی پیدا نشد یا تطبیق مخاطب یکتا نبود.")
         )
         box.setInformativeText(_petition_review_summary(petition))
-        box.setDetailedText(
-            json.dumps(petition, ensure_ascii=False, indent=2, default=str)
-        )
-        box.exec()
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.setModal(False)
+        box.show()
 
     def _start_attachment_count_refresh(
         self, credentials: LoginCredentials

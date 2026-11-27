@@ -43,6 +43,7 @@ from sana_declaration_uploader.desktop import (
     _load_login_settings,
     _load_saved_attachment_paths,
     _petition_review_fields,
+    _petition_review_summary,
     _registration_date_display,
     _save_attachment_settings,
     _save_declaration_settings,
@@ -50,6 +51,7 @@ from sana_declaration_uploader.desktop import (
     _save_login_settings,
     main,
 )
+from sana_declaration_uploader import __version__
 from sana_declaration_uploader.config import lookup_directory
 from sana_declaration_uploader.live_browser import LiveBrowserError, LoginCredentials
 from sana_declaration_uploader.lookups import LookupResolutionError
@@ -199,13 +201,20 @@ class RecipientWizardTests(unittest.TestCase):
     def setUp(self) -> None:
         self.history_directory = TemporaryDirectory()
         self.history_path = Path(self.history_directory.name) / "sana-history.sqlite3"
+        self.login_path = Path(self.history_directory.name) / "login.json"
         self.history_patch = patch(
             "sana_declaration_uploader.results.history_database_path",
             return_value=self.history_path,
         )
+        self.login_path_patch = patch(
+            "sana_declaration_uploader.desktop._login_settings_path",
+            return_value=self.login_path,
+        )
         self.history_patch.start()
+        self.login_path_patch.start()
 
     def tearDown(self) -> None:
+        self.login_path_patch.stop()
         self.history_patch.stop()
         self.history_directory.cleanup()
 
@@ -223,6 +232,14 @@ class RecipientWizardTests(unittest.TestCase):
                 widget.recent_period_combo.count()
             )],
             ["today", "yesterday", "week_1", "week_2", "week_3", "month_1", "month_3"],
+        )
+
+    def test_window_title_displays_the_application_version(self) -> None:
+        wizard = RecipientWizard()
+
+        self.assertEqual(
+            wizard.windowTitle(),
+            f"دستیار ثبت اظهارنامه ثنا — نسخه {__version__}",
         )
 
     def _wait_for_background(
@@ -294,7 +311,22 @@ class RecipientWizardTests(unittest.TestCase):
             report.table.item(1, 0).text(), "1405/07/24 08:05:06"
         )
 
-    def test_registration_history_action_copies_code_and_opens_sana(self) -> None:
+    def test_registration_history_action_uses_authenticated_session_callback(self) -> None:
+        tracking_code = "1" * 16
+        callback = Mock()
+        with patch(
+            "sana_declaration_uploader.desktop.registration_history",
+            return_value=({"tracking_code": tracking_code},),
+        ):
+            report = RegistrationHistoryWidget()
+            report.open_callback = callback
+            action_column = report.HEADERS.index("نمایش در ثنا")
+            report.table.cellWidget(0, action_column).click()
+
+        self.assertEqual(QApplication.clipboard().text(), tracking_code)
+        callback.assert_called_once_with(tracking_code)
+
+    def test_registration_history_action_does_not_open_external_browser(self) -> None:
         tracking_code = "1" * 16
         with (
             patch(
@@ -302,18 +334,15 @@ class RecipientWizardTests(unittest.TestCase):
                 return_value=({"tracking_code": tracking_code},),
             ),
             patch(
-                "sana_declaration_uploader.desktop.QDesktopServices.openUrl",
-                return_value=True,
+                "sana_declaration_uploader.desktop.QDesktopServices.openUrl"
             ) as open_url,
         ):
             report = RegistrationHistoryWidget()
             action_column = report.HEADERS.index("نمایش در ثنا")
             report.table.cellWidget(0, action_column).click()
 
-        self.assertEqual(QApplication.clipboard().text(), tracking_code)
-        open_url.assert_called_once_with(
-            QUrl("https://person.adliran.ir/LegalPerson/Index")
-        )
+        open_url.assert_not_called()
+        self.assertIn("نشست ثنای برنامه", report.message.text())
 
     def test_registration_history_action_columns_are_on_the_right(self) -> None:
         report = RegistrationHistoryWidget()
@@ -324,6 +353,12 @@ class RecipientWizardTests(unittest.TestCase):
         )
         self.assertEqual(
             header.visualIndex(report.HEADERS.index("نمایش در ثنا")), 1
+        )
+        self.assertLessEqual(
+            header.sectionSize(report.HEADERS.index("کپی کد رهگیری")), 30
+        )
+        self.assertLessEqual(
+            header.sectionSize(report.HEADERS.index("نمایش در ثنا")), 30
         )
 
     def test_registration_history_has_one_click_tracking_code_copy(self) -> None:
@@ -336,10 +371,23 @@ class RecipientWizardTests(unittest.TestCase):
 
         copy_column = report.HEADERS.index("کپی کد رهگیری")
         copy_button = report.table.cellWidget(0, copy_column)
-        self.assertEqual(copy_button.text(), "کپی")
-        copy_button.click()
+        self.assertEqual(copy_button.text(), "")
+        self.assertEqual(copy_button.objectName(), "HistoryIconButton")
+        self.assertFalse(copy_button.icon().isNull())
+        self.assertLessEqual(copy_button.maximumWidth(), 22)
+        open_button = report.table.cellWidget(
+            0, report.HEADERS.index("نمایش در ثنا")
+        )
+        self.assertEqual(open_button.objectName(), "HistoryIconButton")
+        self.assertLessEqual(open_button.maximumWidth(), 22)
+        with patch(
+            "sana_declaration_uploader.desktop.QToolTip.showText"
+        ) as tooltip:
+            copy_button.click()
 
         self.assertEqual(QApplication.clipboard().text(), tracking_code)
+        tooltip.assert_called_once()
+        self.assertIn("کپی شد", tooltip.call_args.args[1])
         self.assertEqual(
             report.message.text(),
             "کد رهگیری این ردیف در کلیپ‌بورد کپی شد.",
@@ -767,17 +815,34 @@ class RecipientWizardTests(unittest.TestCase):
                 }],
             }
 
-            with patch.object(QMessageBox, "exec", return_value=0):
+            with (
+                patch.object(QMessageBox, "show") as show_box,
+                patch(
+                    "sana_declaration_uploader.desktop."
+                    "_backfill_missing_registration_history"
+                ) as backfill_all,
+            ):
                 wizard._petition_review_received({
                     "record": record,
                     "petition": petition,
                 })
 
+            show_box.assert_called_once()
+            backfill_all.assert_not_called()
+            result_box = wizard.findChildren(QMessageBox)[-1]
+            self.assertEqual(result_box.detailedText(), "")
+            self.assertFalse(result_box.isModal())
             updated = registration_history()[0]
             self.assertEqual(updated["related_declaration_number"], "R-1")
             self.assertEqual(updated["national_id"], "001")
             self.assertEqual(updated["first_name"], "علی")
             self.assertEqual(updated["last_name"], "نمونه")
+
+    def test_petition_review_summary_bounds_large_remote_text(self) -> None:
+        summary = _petition_review_summary({"Description": "الف" * 10_000})
+
+        self.assertLess(len(summary), 600)
+        self.assertTrue(summary.endswith("…"))
 
     def test_history_backfills_missing_name_from_matching_source_recipient(self) -> None:
         with TemporaryDirectory() as directory:
@@ -843,9 +908,14 @@ class RecipientWizardTests(unittest.TestCase):
             ["انصراف", "→", "←", "بازگشت به صفحهٔ اول"],
         )
         self.assertLess(cancel_button.geometry().x(), wizard.width() / 3)
+        self.assertLess(home_button.geometry().x(), wizard.width() / 3)
+        self.assertLessEqual(
+            home_button.geometry().left() - cancel_button.geometry().right(),
+            12,
+        )
         self.assertTrue(all(
             button.geometry().x() > wizard.width() / 2
-            for button in (back_button, next_button, home_button)
+            for button in (back_button, next_button)
         ))
         finish_button = wizard.button(QWizard.WizardButton.FinishButton)
         self.assertTrue(finish_button.isHidden())
@@ -1000,7 +1070,7 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertTrue(wizard.content_page.title().startswith("<b>"))
         self.assertTrue(wizard.login_page.title().startswith("<b>"))
         guidance = wizard.findChildren(QLabel, "Guidance")
-        self.assertEqual(len(guidance), 7)
+        self.assertEqual(len(guidance), 5)
         self.assertTrue(all(label.wordWrap() for label in guidance))
         self.assertIn("#1769AA", wizard.styleSheet())
         self.assertIn("alternate-background-color: #E9EFF5", wizard.styleSheet())
@@ -1239,6 +1309,27 @@ class RecipientWizardTests(unittest.TestCase):
         stylesheet = wizard.styleSheet()
         self.assertIn("QPushButton#AddFileButton", stylesheet)
         self.assertIn("QPushButton#DeleteFileButton", stylesheet)
+
+    def test_first_page_keeps_file_guidance_in_a_compact_tooltip(self) -> None:
+        page = RecipientWizard().files_page
+
+        self.assertNotIn("\n", page.subTitle())
+        self.assertLess(len(page.subTitle()), 100)
+        self.assertIn("راهنما", page.files_label.text())
+        self.assertIn("قبل از ادامه بررسی و اصلاح کنید", page.files_label.toolTip())
+        self.assertEqual(page.registration_report.table.minimumHeight(), 100)
+        self.assertLessEqual(page.main_layout.spacing(), 6)
+
+    def test_security_warning_is_kept_in_the_remember_checkbox_tooltip(self) -> None:
+        page = RecipientWizard().login_page
+
+        self.assertIn("هشدار امنیتی", page.remember_credentials.toolTip())
+        self.assertIn("فایل JSON", page.remember_credentials.toolTip())
+        self.assertFalse(any(
+            label.objectName() == "Guidance"
+            and "هشدار امنیتی" in label.text()
+            for label in page.credentials_group.findChildren(QLabel)
+        ))
 
     def test_refreshing_existing_status_row_does_not_reinsert_items(self) -> None:
         page = RecipientWizard().login_page
@@ -2903,6 +2994,26 @@ class RecipientWizardTests(unittest.TestCase):
         self.assertTrue(close_event.is_set())
         self.assertIs(wizard._api_browser_close_event, close_event)
         self.assertFalse(wizard.login_page.close_browser_button.isEnabled())
+
+    def test_show_in_sana_is_queued_to_the_existing_browser_session(self) -> None:
+        wizard = RecipientWizard()
+        wizard.login_page.national_code.setText("national")
+        wizard.login_page.password.setText("password")
+        wizard.login_page.legal_identity.setText("identity")
+        wizard.login_page.otp.setText("otp")
+        wizard._api_request_queue = Queue()
+        wizard._api_browser_close_event = Event()
+        wizard._api_browser_ready = True
+
+        wizard._open_registration_in_sana("1" * 16)
+
+        queued = wizard._api_request_queue.get_nowait()
+        self.assertEqual(queued["kind"], "open_petitions")
+        self.assertEqual(
+            queued["credentials"],
+            LoginCredentials("national", "password", "identity", "otp"),
+        )
+        self.assertFalse(wizard._api_browser_ready)
 
     def test_window_close_warns_but_allows_application_to_exit(self) -> None:
         wizard = RecipientWizard()

@@ -14,6 +14,8 @@ import unicodedata
 import json
 import re
 
+SANA_PETITIONS_URL = "https://person.adliran.ir/LegalPerson/Index"
+
 from .attachment_api import (
     AttachmentApiError,
     AttachmentClient,
@@ -127,6 +129,7 @@ def run_live_setpetitiondata_batch(
         [Mapping[str, object]], None
     ] | None = None,
     complete_after_attachments: bool = False,
+    open_petitions: bool = False,
 ) -> tuple[SetPetitionDataResult, ...] | None:
     """Submit rows sequentially; advance only after a verified tracking code."""
 
@@ -141,6 +144,7 @@ def run_live_setpetitiondata_batch(
         drafts or attachment_only or legacy_registration
         or legacy_attachment_only or count_refresh or petition_reviews
         or recent_registration_codes or recent_registration_months is not None
+        or open_petitions
     ):
         raise LiveBrowserError("set_petition_data_recipients_missing")
     with sync_playwright() as playwright:
@@ -174,6 +178,13 @@ def run_live_setpetitiondata_batch(
                 timeout_ms,
                 progress,
             )
+            if open_petitions:
+                ensure_authenticated()
+                page.goto(
+                    SANA_PETITIONS_URL,
+                    wait_until="domcontentloaded",
+                    timeout=timeout_ms,
+                )
             _matched_registration, safe_legacy_registration = (
                 _reconcile_legacy_registrations(
                     page, legacy_registration, ensure_authenticated, progress,
@@ -247,6 +258,15 @@ def run_live_setpetitiondata_batch(
                         continue
                 if queued is None:
                     break
+                if isinstance(queued, dict) and queued.get("kind") == "open_petitions":
+                    current_credentials[0] = queued["credentials"]
+                    ensure_authenticated()
+                    page.goto(
+                        SANA_PETITIONS_URL,
+                        wait_until="domcontentloaded",
+                        timeout=timeout_ms,
+                    )
+                    continue
                 if isinstance(queued, dict) and queued.get("kind") == "refresh_counts":
                     current_credentials[0] = queued["credentials"]
                     _refresh_attachment_counts(
