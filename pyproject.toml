@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sana-declaration-uploader"
-version = "1.2"
+version = "1.3"
 description = "Single-operator, fail-closed SANA declaration upload assistant"
 readme = "README.md"
 requires-python = ">=3.11"

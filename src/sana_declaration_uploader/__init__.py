@@ -17,4 +17,4 @@ __all__ = [
     "RecipientCandidate",
     "UploadResult",
 ]
-__version__ = "1.2"
+__version__ = "1.3"
